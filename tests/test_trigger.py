@@ -5,8 +5,8 @@ import unittest
 import cv2
 import numpy as np
 
-from darkcarnaval import trigger
-from darkcarnaval.trigger import GameTrigger, DIGITS, TITLE, END, OTHER
+from darkcarnival import trigger
+from darkcarnival.trigger import GameTrigger, DIGITS, TITLE, END, OTHER
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 

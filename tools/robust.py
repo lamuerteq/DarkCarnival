@@ -7,7 +7,7 @@
 import json, sys, os, random
 import cv2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from darkcarnaval import config as cfgmod, analyzer
+from darkcarnival import config as cfgmod, analyzer
 
 EXPECT = {   # lock = смена таймера → «САЙДШОУ»; unlock = конец 7-й волны; close = поле опустело
     '2026-12-21 17-13-48.mp4': dict(lock=(1.9, 2.5), unlock=(21.0, 21.8), close=(34.0, 37.5)),

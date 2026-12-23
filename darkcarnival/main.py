@@ -1,8 +1,8 @@
-"""Dark Carnaval Tracker — меню в консоли и живой режим.
+"""Dark Carnival Tracker — меню в консоли и живой режим.
 
-Запуск:  DarkCarnaval.bat            (меню)
-         DarkCarnaval_fon.bat        (сразу фоновый режим, окно консоли свёрнуто)
-         python -m darkcarnaval.main live [--background]
+Запуск:  DarkCarnival.bat            (меню)
+         DarkCarnival_fon.bat        (сразу фоновый режим, окно консоли свёрнуто)
+         python -m darkcarnival.main live [--background]
 
 Только пиксели экрана: ничего не читаем из памяти игры, ничего не нажимаем.
 """
@@ -927,7 +927,7 @@ def main(argv=None):
         except KeyboardInterrupt:
             print('\n  Ctrl+C — выход')
         return 0
-    print('Использование: python -m darkcarnaval.main [live [--background]]')
+    print('Использование: python -m darkcarnival.main [live [--background]]')
     return 2
 
 

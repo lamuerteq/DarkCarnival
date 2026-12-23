@@ -1,7 +1,7 @@
 """Dependency-free: python -m unittest discover -s dev -p test_inputlock.py -v.
 
 Works both in the delivery folder and after inputlock.py is copied into
-darkcarnaval/. No native DLL or actual input suppression is used on Linux.
+darkcarnival/. No native DLL or actual input suppression is used on Linux.
 """
 # Worker test threads must report every exception back to unittest.
 # ruff: noqa: BLE001
@@ -15,7 +15,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "inputlock.py"
 if not SOURCE.exists():
-    SOURCE = ROOT / "darkcarnaval" / "inputlock.py"
+    SOURCE = ROOT / "darkcarnival" / "inputlock.py"
 spec = importlib.util.spec_from_file_location("inputlock_under_test", SOURCE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

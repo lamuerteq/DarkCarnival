@@ -8,7 +8,7 @@ import unittest
 import cv2
 import numpy as np
 
-from darkcarnaval.crate_tracker import (
+from darkcarnival.crate_tracker import (
     CrateTracker,
     TrackerState,
     _LID_FILL_MIN,
@@ -17,7 +17,7 @@ from darkcarnaval.crate_tracker import (
     _LID_S_LO_FRAC_MIN,
     _LID_S_MEAN_MAX,
 )
-from darkcarnaval.vision import LID_S_MAX, LID_V_MAX, LID_V_MIN, N_SLOTS, Grid
+from darkcarnival.vision import LID_S_MAX, LID_V_MAX, LID_V_MIN, N_SLOTS, Grid
 
 W, H = 1440, 810
 BG = (18, 18, 18)

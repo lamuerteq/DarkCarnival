@@ -16,7 +16,7 @@ import os, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cv2
 import numpy as np
-from darkcarnaval import capture, main as m, config as cfgmod, ui
+from darkcarnival import capture, main as m, config as cfgmod, ui
 
 VIDEOS = sys.argv[1:] or []
 GAP_S = 4.0

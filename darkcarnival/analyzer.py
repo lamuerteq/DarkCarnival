@@ -1,6 +1,6 @@
 """Проверка на записи: тот же Session, что и в живом режиме, но кадры из файла.
 
-    python -m darkcarnaval.analyzer "запись.mp4" [--gt ground_truth.json] [--out папка] [--step N]
+    python -m darkcarnival.analyzer "запись.mp4" [--gt ground_truth.json] [--out папка] [--step N]
 
 Печатает ход игры, итоговую карту и сохраняет картинку-отчёт.
 --step N — брать каждый N-й кадр (проверка, как трекер переживёт низкий FPS).
@@ -221,7 +221,7 @@ def analyze(path, base_dir, gt_path=None, out_dir=None, step=1, quiet=False):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog='python -m darkcarnaval.analyzer')
+    ap = argparse.ArgumentParser(prog='python -m darkcarnival.analyzer')
     ap.add_argument('video')
     ap.add_argument('--gt')
     ap.add_argument('--out')

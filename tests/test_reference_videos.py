@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import unittest
 
-from darkcarnaval import analyzer, config
+from darkcarnival import analyzer, config
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [('2026-12-21 17-13-48.mp4', 'ground_truth.json', (1.9, 2.5), (21.0, 21.8)),

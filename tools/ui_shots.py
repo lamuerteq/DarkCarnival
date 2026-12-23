@@ -61,7 +61,7 @@ def main():
     import mss
     import numpy as np
     import cv2
-    from darkcarnaval import ui
+    from darkcarnival import ui
     root = tk.Tk()
     root.withdraw()
     os.makedirs(a.out, exist_ok=True)

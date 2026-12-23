@@ -1,6 +1,6 @@
-# Dark Carnaval — трекер «Игры в ящики»
+# Dark Carnival — трекер «Игры в ящики»
 
-Windows · `DarkCarnaval.exe` или Python 3.10+ · русский интерфейс
+Windows · `DarkCarnival.exe` или Python 3.10+ · русский интерфейс
 
 Запоминает **сердце и большие мешки по 500**, следит за ними во время
 перемешивания и показывает **топ-3 выбора** в отдельном окне-сетке 4×6 и/или
@@ -8,7 +8,7 @@ Windows · `DarkCarnaval.exe` или Python 3.10+ · русский интерф
 включены оба режима. Окно можно перетащить; его положение сохраняется.
 Не перекрывай окно Dota консолью или другими окнами: захват идёт только с окна игры.
 
-![Окно-сетка Dark Carnaval](docs/screenshot_grid.png)
+![Окно-сетка Dark Carnival](docs/screenshot_grid.png)
 
 ## Что программа делает с игрой
 
@@ -49,26 +49,26 @@ Windows · `DarkCarnaval.exe` или Python 3.10+ · русский интерф
 
 ## Установка и запуск
 
-### Готовый `DarkCarnaval.exe` (рекомендуется)
+### Готовый `DarkCarnival.exe` (рекомендуется)
 
-`DarkCarnaval.exe` из Releases — самодостаточная однофайловая сборка PyInstaller:
+`DarkCarnival.exe` из Releases — самодостаточная однофайловая сборка PyInstaller:
 внутри уже есть Python, OpenCV, Tk и bettercam. **Python устанавливать не нужно**,
 установщик не требуется: скачай exe и запусти одним кликом (храни в доступной
 для записи папке, не в Program Files). Папка настроек
-`%APPDATA%\DarkCarnaval` создаётся автоматически при первом запуске. Для
+`%APPDATA%\DarkCarnival` создаётся автоматически при первом запуске. Для
 ESP-оверлея и захвата по-прежнему нужен безрамочный или оконный режим Dota 2;
 окно игры — на переднем плане.
 
 ### Запуск из исходников
 
-1. Скачай исходный **DarkCarnaval.zip** из Releases или выбери **Code → Download ZIP**.
+1. Скачай исходный **DarkCarnival.zip** из Releases или выбери **Code → Download ZIP**.
    Распакуй весь архив в постоянную папку. Альтернатива: `git clone <URL репозитория>`.
 2. Дважды нажми **`install.bat`**. Нужен интернет. Если Python 3.10+ не найден,
    установщик предложит Python 3.13 через `winget`: ответь **Y** или **N**.
    Если winget нет, скачай Python с <https://www.python.org/downloads/>:
    нужна **галочка Add to PATH**, компонент **Tcl/Tk and IDLE**, 64-разрядная версия.
 3. Установщик создаст локальную `.venv`, установит библиотеки и ярлык
-   **Dark Carnaval** на рабочем столе. По желанию создаст **Dark Carnaval (фон)**.
+   **Dark Carnival** на рабочем столе. По желанию создаст **Dark Carnival (фон)**.
 
 Повторный запуск `install.bat` обновляет зависимости и восстанавливает ярлыки.
 Не запускай установку поверх работающего трекера. При повреждении окружения
@@ -76,12 +76,12 @@ ESP-оверлея и захвата по-прежнему нужен безра
 Папку после установки лучше не перемещать; если переместил — запусти установщик
 снова, чтобы исправить пути ярлыков. Не запускай bat прямо из окна архива.
 
-Ярлык **Dark Carnaval** / `DarkCarnaval.bat` открывает меню. Без `.venv` он сначала
+Ярлык **Dark Carnival** / `DarkCarnival.bat` открывает меню. Без `.venv` он сначала
 запустит установщик; при неудаче попробует системный Python, где библиотеки
-должны быть установлены отдельно. **DarkCarnaval_fon.bat** сразу запускает
+должны быть установлены отдельно. **DarkCarnival_fon.bat** сразу запускает
 фоновое ожидание со свёрнутой консолью. Имя файла намеренно латиницей.
-Вручную: `python -m darkcarnaval.main` — меню,
-`python -m darkcarnaval.main live [--background]` — трекер (этот вызов используют bat-файлы).
+Вручную: `python -m darkcarnival.main` — меню,
+`python -m darkcarnival.main live [--background]` — трекер (этот вызов используют bat-файлы).
 
 Сборка exe через GitHub Actions не проверена до первого запуска workflow;
 неподписанный exe может вызвать предупреждение SmartScreen.
@@ -125,7 +125,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 Режим переключается пунктом **3** меню по кругу или ключом `display_mode`
 в `config.json`:
 
-- **`window`** — отдельное окно-схема Dark Carnaval 4×6 поверх игры.
+- **`window`** — отдельное окно-схема Dark Carnival 4×6 поверх игры.
 - **`overlay`** — ESP-оверлей: прозрачные метки рисуются прямо поверх
   клиентской области Dota 2. Работает в безрамочном и оконном режиме;
   эксклюзивный полноэкранный режим **не поддерживается** — оверлей не виден,
@@ -173,16 +173,16 @@ ESP-оверлея и захвата по-прежнему нужен безра
 Меню намеренно короткое: проверка на записи, быстрый анализ видео, калибровка,
 выбор способа захвата и поведение после игры из меню и CLI убраны. `capture`
 и `after_game` при необходимости задаются вручную в `config.json`;
-`darkcarnaval/analyzer.py` и `tools/` остаются инструментами разработчика и в
+`darkcarnival/analyzer.py` и `tools/` остаются инструментами разработчика и в
 меню не входят.
 
 ## Настройки `config.json`
 
 Настройки хранятся в пользовательской папке, а не рядом с bat/exe:
 
-- Windows: `%APPDATA%\DarkCarnaval\config.json` (папка создаётся автоматически);
-- не-Windows: `$XDG_CONFIG_HOME/DarkCarnaval/config.json` или
-  `~/.config/DarkCarnaval/config.json`.
+- Windows: `%APPDATA%\DarkCarnival\config.json` (папка создаётся автоматически);
+- не-Windows: `$XDG_CONFIG_HOME/DarkCarnival/config.json` или
+  `~/.config/DarkCarnival/config.json`.
 
 Файл в `%APPDATA%` не попадает в Git. Создаётся при первом сохранении
 (переключение блокировки мыши в меню, перемещение сетки и т. п.). Перед ручным
@@ -192,7 +192,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 При первом запуске/загрузке старый `config.json` рядом с bat/exe автоматически
 переносится в новую папку. Старый файл при этом не удаляется, но больше не
 используется и не перезаписывается. В репозитории `config.json` не хранится
-(он в `.gitignore`); значения по умолчанию заданы в `darkcarnaval/config.py`.
+(он в `.gitignore`); значения по умолчанию заданы в `darkcarnival/config.py`.
 
 | Ключ | Значение / назначение |
 |---|---|
@@ -217,7 +217,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 ## Проверка и точность
 
 Проверка на записях, быстрый анализ и калибровка убраны из меню и CLI; это
-инструменты разработчика (`darkcarnaval/analyzer.py`, `tools/ground_truth*.json`).
+инструменты разработчика (`darkcarnival/analyzer.py`, `tools/ground_truth*.json`).
 Точность на произвольной записи не гарантируется. Результаты на двух эталонных
 записях (разметка вручную, `tools/ground_truth*.json`):
 
@@ -285,22 +285,22 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 **Установка не прошла?** Посмотри сообщение перед паузой: проверь интернет,
 Python 3.10+ x64, Tcl/Tk и доступ на запись. Закрой старую консоль после установки
-Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCarnaval\config.json`
+Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCarnival\config.json`
 при восстановлении не удаляются. Если Python ставить не хочется, используй
-готовый `DarkCarnaval.exe`.
+готовый `DarkCarnival.exe`.
 
 ## Публикация релиза
 
 Пошаговая инструкция: [docs/PUBLISH.md](docs/PUBLISH.md).
-После первого push тег **`v1.2.0`** запускает Windows-тесты на Python 3.12 и 3.13,
-затем сборку exe на 3.13 и публикацию `DarkCarnaval.exe` + `DarkCarnaval.zip`
+После первого push тег **`v1.2.1`** запускает Windows-тесты на Python 3.12 и 3.13,
+затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его
 на Windows без установленного Python, включая окно, захват, F8 и пути с кириллицей.
 
 ## English
 
-Dark Carnaval tracks the heart and large 500-value bags through the Dota
+Dark Carnival tracks the heart and large 500-value bags through the Dota
 “Игра в ящики” shuffle and displays the top three picks in a separate 4×6 grid
 and/or as transparent markers drawn directly over the crates in Dota 2
 (ESP overlay). Both modes are enabled by default (`display_mode: "both"`).
@@ -344,21 +344,21 @@ calibration, capture and after-game toggles were removed from the menu/CLI;
 `"capture": "mss"` if bettercam/comtypes fails). Use borderless/windowed
 Dota. Tests, analyzer and `tools/` are developer-only and not in the menu.
 
-**Distribution and launch.** `DarkCarnaval.exe` is a self-contained PyInstaller
+**Distribution and launch.** `DarkCarnival.exe` is a self-contained PyInstaller
 onefile build (Python, OpenCV, Tk and bettercam bundled): no Python installation
 and no installer needed — run it with one click (keep it in a writable folder,
-not Program Files). Source launch via `install.bat` / `DarkCarnaval.bat` /
-`DarkCarnaval_fon.bat` is still supported (the desktop shortcut is created by
+not Program Files). Source launch via `install.bat` / `DarkCarnival.bat` /
+`DarkCarnival_fon.bat` is still supported (the desktop shortcut is created by
 `install.bat`). The unsigned exe build and the release workflow require Windows
 validation.
 
 **Config location.** Settings are stored per user, not next to the bat/exe:
-`%APPDATA%\DarkCarnaval\config.json` on Windows (created automatically); on
-non-Windows `$XDG_CONFIG_HOME/DarkCarnaval/config.json` or
-`~/.config/DarkCarnaval/config.json`. On first run/load a legacy `config.json`
+`%APPDATA%\DarkCarnival\config.json` on Windows (created automatically); on
+non-Windows `$XDG_CONFIG_HOME/DarkCarnival/config.json` or
+`~/.config/DarkCarnival/config.json`. On first run/load a legacy `config.json`
 next to the bat/exe is migrated automatically; the legacy file is left in place
 but no longer used or written. No `config.json` is stored in the repository
-(it is gitignored); defaults live in `darkcarnaval/config.py`.
+(it is gitignored); defaults live in `darkcarnival/config.py`.
 
 **Performance details.** The ESP overlay redraws only when markers change
 (pixel-rounded positions, labels, picks, opened crates, HUD); identical frames

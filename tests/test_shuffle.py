@@ -4,9 +4,9 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from darkcarnaval import config
-from darkcarnaval.shuffle import BurstDecoder, best_matching
-from darkcarnaval.vision import Grid
+from darkcarnival import config
+from darkcarnival.shuffle import BurstDecoder, best_matching
+from darkcarnival.vision import Grid
 
 
 class ShuffleTests(unittest.TestCase):

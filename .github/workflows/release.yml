@@ -42,18 +42,18 @@ jobs:
         run: python -m pip install -r requirements.txt pyinstaller
       - name: Build console executable
         run: >-
-          pyinstaller --onefile --name DarkCarnaval --console
-          --collect-submodules darkcarnaval
+          pyinstaller --onefile --name DarkCarnival --console
+          --collect-submodules darkcarnival
           --collect-submodules bettercam --collect-submodules comtypes
           --hidden-import win32api --hidden-import win32con --hidden-import win32gui
-          run_darkcarnaval.py
+          run_darkcarnival.py
       - name: Archive tagged source
-        run: git archive --format=zip --prefix=DarkCarnaval/ --output=DarkCarnaval.zip HEAD
+        run: git archive --format=zip --prefix=DarkCarnival/ --output=DarkCarnival.zip HEAD
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/DarkCarnaval.exe
-            DarkCarnaval.zip
+            dist/DarkCarnival.exe
+            DarkCarnival.zip
           fail_on_unmatched_files: true

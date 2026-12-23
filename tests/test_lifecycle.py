@@ -4,10 +4,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from darkcarnaval import config
-from darkcarnaval.session import Session, IDLE, REVEAL, SHUFFLE, SETTLED, OPENING
-from darkcarnaval.trigger import DIGITS, TITLE
-from darkcarnaval.vision import Grid, BIG, HEART
+from darkcarnival import config
+from darkcarnival.session import Session, IDLE, REVEAL, SHUFFLE, SETTLED, OPENING
+from darkcarnival.trigger import DIGITS, TITLE
+from darkcarnival.vision import Grid, BIG, HEART
 
 
 class LifecycleTests(unittest.TestCase):
@@ -42,8 +42,8 @@ class LifecycleTests(unittest.TestCase):
         res = None
         t, i = start, 0
         with patch.object(s.decoder, 'update') as decode, \
-                patch('darkcarnaval.session.Evidence') as evidence_cls, \
-                patch('darkcarnaval.session.vision.start_signal', return_value=False):
+                patch('darkcarnival.session.Evidence') as evidence_cls, \
+                patch('darkcarnival.session.vision.start_signal', return_value=False):
             while t <= end + 1e-9:
                 o = occ(i) if callable(occ) else occ
                 evidence_cls.return_value.occupancy.return_value = o
@@ -84,7 +84,7 @@ class LifecycleTests(unittest.TestCase):
         unlocked_at = s._unlocked_at
         frame = np.zeros((810, 1440, 3), np.uint8)
         loot = (np.ones(24), np.zeros(24), np.zeros(24))
-        with patch('darkcarnaval.vision.loot_metrics', return_value=loot):
+        with patch('darkcarnival.vision.loot_metrics', return_value=loot):
             s.update(frame, 4.2)
             s.update(frame, 4.5)
         self.assertEqual(s.phase, REVEAL)
@@ -204,7 +204,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(s.mouse_locked)
         frame = np.zeros((810, 1440, 3), np.uint8)
         zero = (np.zeros(24), np.zeros(24), np.zeros(24))
-        with patch('darkcarnaval.vision.loot_metrics', return_value=zero):
+        with patch('darkcarnival.vision.loot_metrics', return_value=zero):
             r = s.update(frame, 21.0)
         self.assertFalse(s.aborted)
         self.assertTrue(s.paused)
@@ -216,7 +216,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(s.mouse_locked)
         self.assertEqual(s.triggered_at, 20.0)   # shifted by 20 s paused
         loot = (np.ones(24), np.zeros(24), np.zeros(24))
-        with patch('darkcarnaval.vision.loot_metrics', return_value=loot):
+        with patch('darkcarnival.vision.loot_metrics', return_value=loot):
             for t in (21.05, 21.1, 21.15, 21.2, 21.25, 21.3):
                 r = s.update(frame, t)
         self.assertEqual(s.phase, REVEAL)
@@ -235,7 +235,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(s.triggered_at, 0.0)
         frame = np.zeros((810, 1440, 3), np.uint8)
         zero = (np.zeros(24), np.zeros(24), np.zeros(24))
-        with patch('darkcarnaval.vision.loot_metrics', return_value=zero):
+        with patch('darkcarnival.vision.loot_metrics', return_value=zero):
             s.update(frame, 15.1)
         self.assertTrue(s.aborted)
         self.assertIsNone(s.triggered_at)
@@ -345,8 +345,8 @@ class LifecycleTests(unittest.TestCase):
         occ[:4] = 0.0
         frame = np.zeros((810, 1440, 3), np.uint8)
         with patch.object(s, '_update_field') as field, \
-                patch('darkcarnaval.session.Evidence') as evidence_cls, \
-                patch('darkcarnaval.session.vision.start_signal', return_value=False):
+                patch('darkcarnival.session.Evidence') as evidence_cls, \
+                patch('darkcarnival.session.vision.start_signal', return_value=False):
             evidence_cls.return_value.occupancy.return_value = occ
             s.update(frame, 10.1)
         self.assertFalse(s.paused)

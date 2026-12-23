@@ -14,7 +14,7 @@ from unittest import mock
 
 import numpy as np
 
-from darkcarnaval import capture
+from darkcarnival import capture
 
 
 class FakeUser32:

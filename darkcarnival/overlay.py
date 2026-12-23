@@ -437,7 +437,7 @@ class OverlayWindow:
 
     _ex_style_flags = staticmethod(_ex_style_flags)
 
-    def __init__(self, master, title='Dark Carnaval — ESP'):
+    def __init__(self, master, title='Dark Carnival — ESP'):
         self.win = tk.Toplevel(master)
         self.win.withdraw()          # сразу скрыто, без мигания при старте
         self.win.title(title)

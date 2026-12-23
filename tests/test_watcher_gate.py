@@ -6,11 +6,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from darkcarnaval import config, trigger
-from darkcarnaval.session import IDLE as PH_IDLE, SETTLED as PH_SETTLED, SHUFFLE as PH_SHUFFLE
-from darkcarnaval.trigger import ARMED, DIGITS, END, GAME, IDLE, TITLE
-from darkcarnaval.vision import Grid
-from darkcarnaval.watcher import Watcher
+from darkcarnival import config, trigger
+from darkcarnival.session import IDLE as PH_IDLE, SETTLED as PH_SETTLED, SHUFFLE as PH_SHUFFLE
+from darkcarnival.trigger import ARMED, DIGITS, END, GAME, IDLE, TITLE
+from darkcarnival.vision import Grid
+from darkcarnival.watcher import Watcher
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 DT = 0.05
@@ -141,7 +141,7 @@ class WatcherGateTests(unittest.TestCase):
         self.assertEqual(w.stage, GAME)
         old = w.session
         self.assertTrue(old.mouse_locked)
-        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
             res = w.update(frame(False, None), t + 0.3)
         self.assertEqual(w.stage, IDLE)
         self.assertEqual(res.stage, IDLE)
@@ -178,7 +178,7 @@ class WatcherGateTests(unittest.TestCase):
         old.toggle_pause()                      # F8: разблокировали и поставили на паузу
         self.assertTrue(old.paused)
         self.assertFalse(old.mouse_locked)
-        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
             res = w.update(frame(False, None), 40.0)
         self.assertEqual(w.games, 1)
         self.assertIs(w.last_game, old)
@@ -199,7 +199,7 @@ class WatcherGateTests(unittest.TestCase):
         w = make_watcher(after_game='exit', lock_mouse=True)
         start_mock(w, t=0.0)
         old = w.session
-        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
             res = w.update(frame(False, None), 0.3)
         self.assertTrue(w.finished)
         self.assertTrue(res.finished)
@@ -220,7 +220,7 @@ class WatcherGateTests(unittest.TestCase):
         t, _ = start_real(w)
         self.assertEqual(w.stage, GAME)
         first = w.session
-        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
             w.update(frame(False, None), t + 0.3)
         self.assertEqual(w.stage, IDLE)
         self.assertEqual(w.games, 1)
@@ -274,7 +274,7 @@ class WatcherGateTests(unittest.TestCase):
         self.assertEqual(w.stage, GAME)
         # панели нет, лута нет, волн нет: через GAME_PANEL_GONE_S — ложный старт
         t = 0.3
-        with patch('darkcarnaval.watcher.timer_state', return_value=trigger.OTHER):
+        with patch('darkcarnival.watcher.timer_state', return_value=trigger.OTHER):
             while t < 12.0 and w.stage == GAME:
                 w.update(frame(False, None), t)
                 t += 0.5
@@ -297,7 +297,7 @@ class WatcherGateTests(unittest.TestCase):
         self.assertEqual(w.stage, GAME)
         self.assertTrue(old.mouse_locked)
         t = 0.0
-        with patch('darkcarnaval.watcher.timer_state', return_value=trigger.OTHER):
+        with patch('darkcarnival.watcher.timer_state', return_value=trigger.OTHER):
             while t < 15.0 - 1e-9:
                 w.update(frame(True, 'timer_digits'), t)
                 t += DT
@@ -419,12 +419,12 @@ class WatcherGateTests(unittest.TestCase):
         f = np.full((810, 1440, 3), 100, np.uint8)
         f[40:260, 0:280] = _img('panel_tl.jpg')
         f[0:44, 656:784] = _img('timer_title.png')
-        with patch('darkcarnaval.watcher.timer_state', return_value=TITLE):
+        with patch('darkcarnival.watcher.timer_state', return_value=TITLE):
             r0 = w.update(f, 0.25)
         self.assertFalse(r0.paused)
         self.assertTrue(r0.mouse_locked)
         self.assertEqual(r0.phase, PH_SHUFFLE)
-        with patch('darkcarnaval.watcher.timer_state', return_value=DIGITS):
+        with patch('darkcarnival.watcher.timer_state', return_value=DIGITS):
             r1 = w.update(f, 0.5)
             self.assertFalse(r1.paused)
             self.assertEqual(r1.phase, PH_SHUFFLE)

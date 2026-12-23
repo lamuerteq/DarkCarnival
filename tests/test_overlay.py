@@ -2,8 +2,8 @@
 import unittest
 from types import SimpleNamespace
 
-from darkcarnaval import overlay
-from darkcarnaval.overlay import (
+from darkcarnival import overlay
+from darkcarnival.overlay import (
     BIG_COLOR,
     CRATE_COLOR,
     HEART_COLOR,

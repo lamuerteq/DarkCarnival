@@ -9,8 +9,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from darkcarnaval import config
-from darkcarnaval.main import (
+from darkcarnival import config
+from darkcarnival.main import (
     LiveRunner, _can_start_runner, _capture_dead, _cycle_display_mode,
     _display_mode, _display_mode_label, _dota_window, _drop_runner, _f8_edge,
     _grid_focused, _grid_visible, _log_printer, _missing_wait_text,
@@ -18,9 +18,9 @@ from darkcarnaval.main import (
     _runner_dead, _startup_wait_line, _switch_flush, _update_active,
     _wait_for_dota_window, _window_focus, _window_status, banner, menu, run_live,
 )
-from darkcarnaval.trigger import ARMED, GAME, IDLE
-from darkcarnaval.vision import Grid
-from darkcarnaval.watcher import Watcher
+from darkcarnival.trigger import ARMED, GAME, IDLE
+from darkcarnival.vision import Grid
+from darkcarnival.watcher import Watcher
 
 
 class FakeInputLock:
@@ -84,11 +84,11 @@ class LiveWindowGateTests(unittest.TestCase):
         return runner
 
     def test_dota_window_missing_is_not_fullscreen(self):
-        with patch('darkcarnaval.capture.find_game_window', return_value=None):
+        with patch('darkcarnival.capture.find_game_window', return_value=None):
             self.assertEqual(_dota_window({'window_title': 'Dota 2'}), (None, None))
 
     def test_dota_window_returns_client_rect(self):
-        with patch('darkcarnaval.capture.find_game_window', return_value=(7, 10, 20, 1440, 810)):
+        with patch('darkcarnival.capture.find_game_window', return_value=(7, 10, 20, 1440, 810)):
             self.assertEqual(_dota_window({'window_title': 'Dota 2'}), (7, (10, 20, 1440, 810)))
 
     def test_focus_loss_unlocks_and_pauses_game(self):
@@ -187,22 +187,22 @@ class LiveWindowGateTests(unittest.TestCase):
     # Bug 3: foreground check helper called every tick
     def test_window_focus_checks_dota_or_grid_window(self):
         grid_win = Mock()
-        with patch('darkcarnaval.main.capture.window_active', return_value=True) as wa, \
-                patch('darkcarnaval.main._grid_focused', return_value=False):
+        with patch('darkcarnival.main.capture.window_active', return_value=True) as wa, \
+                patch('darkcarnival.main._grid_focused', return_value=False):
             self.assertTrue(_window_focus(0x100, grid_win))
             wa.assert_called_once_with(0x100)
-        with patch('darkcarnaval.main.capture.window_active', return_value=False), \
-                patch('darkcarnaval.main._grid_focused', return_value=True) as gf:
+        with patch('darkcarnival.main.capture.window_active', return_value=False), \
+                patch('darkcarnival.main._grid_focused', return_value=True) as gf:
             self.assertTrue(_window_focus(0x100, grid_win))
             gf.assert_called_once_with(grid_win)
-        with patch('darkcarnaval.main.capture.window_active', return_value=False), \
-                patch('darkcarnaval.main._grid_focused', return_value=False):
+        with patch('darkcarnival.main.capture.window_active', return_value=False), \
+                patch('darkcarnival.main._grid_focused', return_value=False):
             self.assertFalse(_window_focus(0x100, grid_win))
-        with patch('darkcarnaval.main.capture.window_active',
+        with patch('darkcarnival.main.capture.window_active',
                    side_effect=OSError('boom')), \
-                patch('darkcarnaval.main._grid_focused', return_value=True):
+                patch('darkcarnival.main._grid_focused', return_value=True):
             self.assertTrue(_window_focus(0x100, grid_win))
-        with patch('darkcarnaval.main.capture.window_active') as wa:
+        with patch('darkcarnival.main.capture.window_active') as wa:
             self.assertFalse(_window_focus(None, grid_win))
             wa.assert_not_called()
 
@@ -395,7 +395,7 @@ class LiveWindowGateTests(unittest.TestCase):
         old = Mock()
         new = Mock()
         runner.cap = old
-        with patch('darkcarnaval.main.capture.ScreenCapture', return_value=new) as cap_cls:
+        with patch('darkcarnival.main.capture.ScreenCapture', return_value=new) as cap_cls:
             got = _replace_capture(runner, (100, 200, 1440, 810), {'fps': 60})
         old.stop.assert_called_once_with()
         cap_cls.assert_called_once_with((100, 200, 1440, 810), fps=60)
@@ -409,19 +409,19 @@ class LiveWindowGateTests(unittest.TestCase):
         high = 0x1_0000_1234
         u = Mock()
         win = SimpleNamespace(hwnd=high)
-        with patch('darkcarnaval.main.os.name', 'nt'), \
-                patch('darkcarnaval.main.capture._user32', return_value=u):
+        with patch('darkcarnival.main.os.name', 'nt'), \
+                patch('darkcarnival.main.capture._user32', return_value=u):
             u.GetForegroundWindow.return_value = high
             self.assertTrue(_grid_focused(win))
             u.GetForegroundWindow.return_value = 0x2_0000_5678
             self.assertFalse(_grid_focused(win))
             u.GetForegroundWindow.return_value = None
             self.assertFalse(_grid_focused(win))
-        with patch('darkcarnaval.main.os.name', 'posix'), \
-                patch('darkcarnaval.main.capture._user32') as u2:
+        with patch('darkcarnival.main.os.name', 'posix'), \
+                patch('darkcarnival.main.capture._user32') as u2:
             self.assertFalse(_grid_focused(win))
             u2.assert_not_called()
-        with patch('darkcarnaval.main.os.name', 'nt'):
+        with patch('darkcarnival.main.os.name', 'nt'):
             self.assertFalse(_grid_focused(None))
 
     # ------------------------------------------------------------------
@@ -587,13 +587,13 @@ class LiveWindowGateTests(unittest.TestCase):
             return clock['t']
 
         with patch('tkinter.Tk', return_value=root), \
-                patch('darkcarnaval.ui.GridWindow', FakeGridWindow), \
-                patch('darkcarnaval.main.LiveRunner', FakeRunner), \
-                patch('darkcarnaval.main._dota_window', side_effect=fake_dota_window), \
-                patch('darkcarnaval.main.capture.window_active', return_value=True), \
-                patch('darkcarnaval.main.capture.backend_name', return_value='test'), \
-                patch('darkcarnaval.main._key_down', return_value=False), \
-                patch('darkcarnaval.main.time.monotonic', side_effect=fake_monotonic), \
+                patch('darkcarnival.ui.GridWindow', FakeGridWindow), \
+                patch('darkcarnival.main.LiveRunner', FakeRunner), \
+                patch('darkcarnival.main._dota_window', side_effect=fake_dota_window), \
+                patch('darkcarnival.main.capture.window_active', return_value=True), \
+                patch('darkcarnival.main.capture.backend_name', return_value='test'), \
+                patch('darkcarnival.main._key_down', return_value=False), \
+                patch('darkcarnival.main.time.monotonic', side_effect=fake_monotonic), \
                 redirect_stdout(io.StringIO()) as out:
             run_live(cfg)
 
@@ -612,16 +612,16 @@ class LiveWindowGateTests(unittest.TestCase):
 class DotaStatusTextTests(unittest.TestCase):
     def test_presence_status_matrix(self):
         cfg = config.default_config()
-        with patch('darkcarnaval.main._dota_window',
+        with patch('darkcarnival.main._dota_window',
                    return_value=(7, (10, 20, 1440, 810))), \
-                patch('darkcarnaval.main.capture.game_presence') as gp:
+                patch('darkcarnival.main.capture.game_presence') as gp:
             text, presence, region = _window_status(cfg)
             self.assertEqual(presence, 'ready')
             self.assertEqual(region, (10, 20, 1440, 810))
             self.assertIn('найдено 1440x810', text)
             self.assertIn('найдено 1440x810', _presence_text(cfg))
             gp.assert_not_called()
-        with patch('darkcarnaval.main._dota_window', return_value=(None, None)):
+        with patch('darkcarnival.main._dota_window', return_value=(None, None)):
             cases = [
                 ('minimized', 'найдена (свёрнута)', 'не найдено'),
                 ('running', 'запущена (окно ещё не на экране)', 'не найдено'),
@@ -629,7 +629,7 @@ class DotaStatusTextTests(unittest.TestCase):
                 ('ready', 'запущена', 'не найдено'),   # гонка: окно уже валидно
             ]
             for gp_value, expected, forbidden in cases:
-                with patch('darkcarnaval.main.capture.game_presence',
+                with patch('darkcarnival.main.capture.game_presence',
                            return_value=gp_value):
                     text, presence, region = _window_status(cfg)
                     self.assertIsNone(region)
@@ -637,14 +637,14 @@ class DotaStatusTextTests(unittest.TestCase):
                     if forbidden is not None:
                         self.assertNotIn(forbidden, text)
                     self.assertIn(expected, _presence_text(cfg))
-            with patch('darkcarnaval.main.capture.game_presence', return_value='minimized'):
+            with patch('darkcarnival.main.capture.game_presence', return_value='minimized'):
                 self.assertEqual(_window_status(cfg)[1], 'minimized')
-            with patch('darkcarnaval.main.capture.game_presence', return_value='running'):
+            with patch('darkcarnival.main.capture.game_presence', return_value='running'):
                 self.assertEqual(_window_status(cfg)[1], 'running')
-            with patch('darkcarnaval.main.capture.game_presence', return_value='none'):
+            with patch('darkcarnival.main.capture.game_presence', return_value='none'):
                 self.assertEqual(_window_status(cfg)[1], 'none')
-        with patch('darkcarnaval.main._dota_window', return_value=(None, None)), \
-                patch('darkcarnaval.main.capture.game_presence',
+        with patch('darkcarnival.main._dota_window', return_value=(None, None)), \
+                patch('darkcarnival.main.capture.game_presence',
                       side_effect=RuntimeError('boom')):
             text, presence, region = _window_status(cfg)
             self.assertEqual(presence, 'none')
@@ -677,10 +677,10 @@ class DotaStatusTextTests(unittest.TestCase):
 
         presences = iter(['minimized', 'minimized', 'running', 'none'])
         sleeps = []
-        with patch('darkcarnaval.main._dota_window', side_effect=fake_window), \
-                patch('darkcarnaval.main.capture.game_presence',
+        with patch('darkcarnival.main._dota_window', side_effect=fake_window), \
+                patch('darkcarnival.main.capture.game_presence',
                       side_effect=lambda _t='Dota 2': next(presences, 'none')), \
-                patch('darkcarnaval.main.time.sleep',
+                patch('darkcarnival.main.time.sleep',
                       side_effect=lambda s: sleeps.append(s)), \
                 redirect_stdout(io.StringIO()) as out:
             got = _wait_for_dota_window(cfg)
@@ -702,10 +702,10 @@ class DotaStatusTextTests(unittest.TestCase):
             seen['lines'] = list(lines)
             seen['options'] = list(options)
 
-        with patch('darkcarnaval.main._dota_window', return_value=(None, None)), \
-                patch('darkcarnaval.main.capture.game_presence', return_value='minimized'), \
-                patch('darkcarnaval.main.capture.backend_name', return_value='mss'), \
-                patch('darkcarnaval.main.console.print_banner', side_effect=fake_print):
+        with patch('darkcarnival.main._dota_window', return_value=(None, None)), \
+                patch('darkcarnival.main.capture.game_presence', return_value='minimized'), \
+                patch('darkcarnival.main.capture.backend_name', return_value='mss'), \
+                patch('darkcarnival.main.console.print_banner', side_effect=fake_print):
             banner(cfg)
         text = '\n'.join(seen['lines'])
         self.assertIn('найдена (свёрнута)', text)
@@ -755,10 +755,10 @@ class DisplayModeTests(unittest.TestCase):
         cfg['display_mode'] = 'both'
         saved = []
         banners = []
-        with patch('darkcarnaval.main.cfgmod.load', return_value=cfg), \
-                patch('darkcarnaval.main.cfgmod.save',
+        with patch('darkcarnival.main.cfgmod.load', return_value=cfg), \
+                patch('darkcarnival.main.cfgmod.save',
                       side_effect=lambda base, c: saved.append(c['display_mode'])), \
-                patch('darkcarnaval.main.banner',
+                patch('darkcarnival.main.banner',
                       side_effect=lambda c: banners.append(c['display_mode'])), \
                 patch('builtins.input', side_effect=['3', '3', '0']):
             menu()
@@ -912,7 +912,7 @@ class _FakeGridWindow:
 class _FakeOverlay:
     instances = []
 
-    def __init__(self, master, title='Dark Carnaval — ESP'):
+    def __init__(self, master, title='Dark Carnival — ESP'):
         self.master = master
         self.hidden_from_capture = True
         self.region = None
@@ -975,16 +975,16 @@ class LiveOverlayModeTests(unittest.TestCase):
 
         patches = [
             patch('tkinter.Tk', return_value=root),
-            patch('darkcarnaval.ui.GridWindow', _FakeGridWindow),
-            patch('darkcarnaval.main.OverlayWindow', new=overlay_new),
-            patch('darkcarnaval.main.LiveRunner', _FakeRunner),
-            patch('darkcarnaval.main._dota_window', return_value=(0x100, region)),
-            patch('darkcarnaval.main.capture.window_active', return_value=True),
-            patch('darkcarnaval.main.capture.backend_name', return_value='test'),
-            patch('darkcarnaval.main._key_down', side_effect=fake_key),
+            patch('darkcarnival.ui.GridWindow', _FakeGridWindow),
+            patch('darkcarnival.main.OverlayWindow', new=overlay_new),
+            patch('darkcarnival.main.LiveRunner', _FakeRunner),
+            patch('darkcarnival.main._dota_window', return_value=(0x100, region)),
+            patch('darkcarnival.main.capture.window_active', return_value=True),
+            patch('darkcarnival.main.capture.backend_name', return_value='test'),
+            patch('darkcarnival.main._key_down', side_effect=fake_key),
         ]
         if os_name is not None:
-            patches.append(patch('darkcarnaval.main.os.name', os_name))
+            patches.append(patch('darkcarnival.main.os.name', os_name))
         for p in patches:
             p.start()
         try:
@@ -1057,7 +1057,7 @@ class LiveOverlayModeTests(unittest.TestCase):
         self.assertEqual(_FakeOverlay.instances, [])
 
     def test_overlay_warns_on_windows_when_not_excluded_from_capture(self):
-        def make_overlay(master, title='Dark Carnaval — ESP'):
+        def make_overlay(master, title='Dark Carnival — ESP'):
             ov = _FakeOverlay(master, title)
             ov.hidden_from_capture = False
             return ov
@@ -1103,14 +1103,14 @@ class LiveOverlayModeTests(unittest.TestCase):
             return clock['t']
 
         with patch('tkinter.Tk', return_value=root), \
-                patch('darkcarnaval.ui.GridWindow', _FakeGridWindow), \
-                patch('darkcarnaval.main.LiveRunner', _FakeRunner), \
-                patch('darkcarnaval.main._dota_window', side_effect=fake_window), \
-                patch('darkcarnaval.main.capture.game_presence', side_effect=fake_presence), \
-                patch('darkcarnaval.main.capture.window_active', return_value=True), \
-                patch('darkcarnaval.main.capture.backend_name', return_value='test'), \
-                patch('darkcarnaval.main._key_down', side_effect=fake_key), \
-                patch('darkcarnaval.main.time.monotonic', side_effect=fake_monotonic), \
+                patch('darkcarnival.ui.GridWindow', _FakeGridWindow), \
+                patch('darkcarnival.main.LiveRunner', _FakeRunner), \
+                patch('darkcarnival.main._dota_window', side_effect=fake_window), \
+                patch('darkcarnival.main.capture.game_presence', side_effect=fake_presence), \
+                patch('darkcarnival.main.capture.window_active', return_value=True), \
+                patch('darkcarnival.main.capture.backend_name', return_value='test'), \
+                patch('darkcarnival.main._key_down', side_effect=fake_key), \
+                patch('darkcarnival.main.time.monotonic', side_effect=fake_monotonic), \
                 redirect_stdout(io.StringIO()) as out:
             run_live(cfg)
         text = out.getvalue()

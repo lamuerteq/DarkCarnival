@@ -7,14 +7,14 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from darkcarnaval import config
-from darkcarnaval.main import LiveRunner, TRACKED_PHASES, TRACKER_MIN_INTERVAL_S
-from darkcarnaval.session import (
+from darkcarnival import config
+from darkcarnival.main import LiveRunner, TRACKED_PHASES, TRACKER_MIN_INTERVAL_S
+from darkcarnival.session import (
     DROP, IDLE as PH_IDLE, OPENING, REVEAL, SETTLED, SHUFFLE,
 )
-from darkcarnaval.trigger import ARMED, GAME
-from darkcarnaval.vision import Grid
-from darkcarnaval.watcher import Watcher
+from darkcarnival.trigger import ARMED, GAME
+from darkcarnival.vision import Grid
+from darkcarnival.watcher import Watcher
 
 
 class FakeTracker:
@@ -99,7 +99,7 @@ class LiveControlTests(unittest.TestCase):
 
     def test_hook_f8_and_ui_f8_do_not_resume_same_press(self):
         runner = self.make()
-        with patch('darkcarnaval.main.os.name', 'nt'), patch('darkcarnaval.main.time.monotonic', return_value=10):
+        with patch('darkcarnival.main.os.name', 'nt'), patch('darkcarnival.main.time.monotonic', return_value=10):
             runner.maintenance()
             runner.toggle_pause()
         self.assertTrue(runner.paused)
@@ -108,17 +108,17 @@ class LiveControlTests(unittest.TestCase):
     def test_fallback_close_even_without_capture_frames(self):
         runner = self.make()
         runner.cfg['after_game'] = 'exit'
-        with patch('darkcarnaval.main.os.name', 'nt'), patch('darkcarnaval.main.time.monotonic', return_value=10):
+        with patch('darkcarnival.main.os.name', 'nt'), patch('darkcarnival.main.time.monotonic', return_value=10):
             runner.maintenance()
-        with patch('darkcarnaval.main.time.monotonic', return_value=71):
+        with patch('darkcarnival.main.time.monotonic', return_value=71):
             runner.maintenance()
         self.assertTrue(runner.result.finished)
 
     def test_fallback_close_in_wait_mode_returns_to_idle(self):
         runner = self.make()
-        with patch('darkcarnaval.main.os.name', 'nt'), patch('darkcarnaval.main.time.monotonic', return_value=10):
+        with patch('darkcarnival.main.os.name', 'nt'), patch('darkcarnival.main.time.monotonic', return_value=10):
             runner.maintenance()
-        with patch('darkcarnaval.main.time.monotonic', return_value=71):
+        with patch('darkcarnival.main.time.monotonic', return_value=71):
             runner.maintenance()
         self.assertFalse(runner.result.finished)
         self.assertEqual(runner.stage, 'idle')
@@ -164,8 +164,8 @@ class LiveControlTests(unittest.TestCase):
         fake = FakeInputLock(locked=False, last_reason='f8',
                              on_unlock=decoder_loop_syncs_after_ui_unlock)
         runner.inputlock = fake
-        with patch('darkcarnaval.main.os.name', 'nt'), \
-                patch('darkcarnaval.main.time.monotonic', side_effect=lambda: clock[0]):
+        with patch('darkcarnival.main.os.name', 'nt'), \
+                patch('darkcarnival.main.time.monotonic', side_effect=lambda: clock[0]):
             runner.toggle_pause()
         self.assertTrue(race['fired'])
         self.assertTrue(runner.paused)
@@ -175,8 +175,8 @@ class LiveControlTests(unittest.TestCase):
         self.assertTrue(runner.result.paused)
 
         clock[0] += 1.0
-        with patch('darkcarnaval.main.os.name', 'nt'), \
-                patch('darkcarnaval.main.time.monotonic', side_effect=lambda: clock[0]):
+        with patch('darkcarnival.main.os.name', 'nt'), \
+                patch('darkcarnival.main.time.monotonic', side_effect=lambda: clock[0]):
             runner.toggle_pause()
         self.assertFalse(runner.paused)
         self.assertFalse(runner.session.mouse_locked)
@@ -214,7 +214,7 @@ class LiveControlTests(unittest.TestCase):
         fake_tracker = Mock()
         fake_tracker.state = empty
         fake_tracker.update.return_value = drawn
-        with patch('darkcarnaval.main.CrateTracker',
+        with patch('darkcarnival.main.CrateTracker',
                    return_value=fake_tracker) as tracker_cls:
             runner = LiveRunner((10, 20, 1440, 810), cfg, background=True,
                                 track_crates=True)

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from darkcarnaval import config
+from darkcarnival import config
 
 
 def _sha256(path):
@@ -23,6 +23,19 @@ class ConfigTests(unittest.TestCase):
         os.makedirs(self.base, exist_ok=True)
         self.user_dir = os.path.join(self.tmp, 'roaming', config.APP_NAME)
         self.user_config = os.path.join(self.user_dir, 'config.json')
+        # Прежняя папка настроек (старое имя приложения) — изолируем от реального
+        # %APPDATA% машины, где тесты запускаются.
+        self.old_dir = os.path.join(self.tmp, 'roaming', config.OLD_APP_NAME)
+        self.old_config = os.path.join(self.old_dir, 'config.json')
+        self._old_dir_patch = mock.patch.object(
+            config, 'old_data_dir', return_value=self.old_dir)
+        self._old_dir_patch.start()
+        self.addCleanup(self._old_dir_patch.stop)
+
+    def _use_env_old_data_dir(self):
+        """Вернуть настоящую old_data_dir (вычисляется из APPDATA/XDG)."""
+        self._old_dir_patch.stop()
+        self.addCleanup(self._old_dir_patch.start)
 
     def _write_json(self, path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -40,7 +53,7 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.object(os, 'name', 'nt'), \
                 mock.patch.dict(os.environ, {'APPDATA': appdata}, clear=False):
             self.assertEqual(config.data_dir(),
-                             os.path.join(appdata, 'DarkCarnaval'))
+                             os.path.join(appdata, 'DarkCarnival'))
 
     def test_data_dir_windows_fallback_without_appdata(self):
         fallback = os.path.join(self.tmp, 'FallbackRoaming')
@@ -48,7 +61,7 @@ class ConfigTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {'APPDATA': ''}, clear=False), \
                 mock.patch('os.path.expanduser', return_value=fallback) as eu:
             self.assertEqual(config.data_dir(),
-                             os.path.join(fallback, 'DarkCarnaval'))
+                             os.path.join(fallback, 'DarkCarnival'))
             eu.assert_called_once_with('~\\AppData\\Roaming')
 
     def test_data_dir_posix_uses_xdg(self):
@@ -57,7 +70,7 @@ class ConfigTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': xdg},
                                 clear=False):
             self.assertEqual(config.data_dir(),
-                             os.path.join(xdg, 'DarkCarnaval'))
+                             os.path.join(xdg, 'DarkCarnival'))
 
     def test_data_dir_posix_default_home_config(self):
         home = os.path.join(self.tmp, 'home')
@@ -67,24 +80,42 @@ class ConfigTests(unittest.TestCase):
                 mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch('os.path.expanduser', return_value=home):
             self.assertEqual(config.data_dir(),
-                             os.path.join(home, '.config', 'DarkCarnaval'))
+                             os.path.join(home, '.config', 'DarkCarnival'))
 
     def test_config_path_in_per_user_dir_not_base_dir(self):
         appdata = os.path.join(self.tmp, 'Roaming')
         with mock.patch.object(os, 'name', 'nt'), \
                 mock.patch.dict(os.environ, {'APPDATA': appdata}, clear=False):
             p = config.config_path(self.base)
-            expected = os.path.join(appdata, 'DarkCarnaval', 'config.json')
+            expected = os.path.join(appdata, 'DarkCarnival', 'config.json')
             self.assertEqual(p, expected)
             self.assertEqual(config.config_path(), expected)
             self.assertFalse(p.startswith(self.base + os.sep))
             self.assertNotEqual(os.path.dirname(p), self.base)
 
+    def test_old_data_dir_matches_old_name_in_same_env(self):
+        self._use_env_old_data_dir()
+        appdata = os.path.join(self.tmp, 'Roaming')
+        with mock.patch.object(os, 'name', 'nt'), \
+                mock.patch.dict(os.environ, {'APPDATA': appdata}, clear=False):
+            self.assertEqual(config.old_data_dir(),
+                             os.path.join(appdata, 'DarkCarnaval'))
+            self.assertEqual(config.data_dir(),
+                             os.path.join(appdata, 'DarkCarnival'))
+        xdg = os.path.join(self.tmp, 'xdg')
+        with mock.patch.object(os, 'name', 'posix'), \
+                mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': xdg},
+                                clear=False):
+            self.assertEqual(config.old_data_dir(),
+                             os.path.join(xdg, 'DarkCarnaval'))
+            self.assertEqual(config.data_dir(),
+                             os.path.join(xdg, 'DarkCarnival'))
+
     # ---- save / load -------------------------------------------------
 
     def test_save_load_roundtrip_via_appdata_env(self):
         appdata = os.path.join(self.tmp, 'Roaming')
-        expected_dir = os.path.join(appdata, 'DarkCarnaval')
+        expected_dir = os.path.join(appdata, 'DarkCarnival')
         expected = os.path.join(expected_dir, 'config.json')
         with mock.patch.object(os, 'name', 'nt'), \
                 mock.patch.dict(os.environ, {'APPDATA': appdata}, clear=False):
@@ -210,6 +241,112 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg['max_mouse_lock_s'], 25.0)
         self.assertEqual(cfg['display_mode'], 'window')
 
+    # ---- migration from old user folder (DarkCarnaval -> DarkCarnival) ----
+
+    def test_old_user_config_migrated_to_new_user_dir(self):
+        self._write_json(self.old_config, {
+            'version': 2,
+            'fps': 144,
+            'after_game': 'exit',
+            'max_mouse_lock_s': 25.0,
+            'grid_x': 321,
+            'display_mode': 'overlay',
+            'unknown_key': True,
+        })
+        with open(self.old_config, 'rb') as f:
+            old_before = f.read()
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg = config.load(self.base)
+            self.assertEqual(cfg['fps'], 144)
+            self.assertEqual(cfg['after_game'], 'wait')
+            self.assertEqual(cfg['max_mouse_lock_s'], 30.0)
+            self.assertEqual(cfg['grid_x'], 321)
+            self.assertEqual(cfg['display_mode'], 'overlay')
+            self.assertNotIn('unknown_key', cfg)
+            # новый файл создан в DarkCarnival, старый не тронут
+            self.assertTrue(os.path.isfile(self.user_config))
+            migrated = self._read_json(self.user_config)
+            self.assertEqual(migrated['version'], 3)
+            self.assertEqual(migrated['fps'], 144)
+            self.assertEqual(migrated['after_game'], 'wait')
+            with open(self.old_config, 'rb') as f:
+                self.assertEqual(f.read(), old_before)
+            # последующий load читает новый файл, старый не используется
+            new_cfg = config.default_config()
+            new_cfg['fps'] = 90
+            config.save(self.base, new_cfg)
+            self.assertEqual(config.load(self.base)['fps'], 90)
+            with open(self.old_config, 'rb') as f:
+                self.assertEqual(f.read(), old_before)
+
+    def test_old_user_config_migrated_via_appdata_env(self):
+        self._use_env_old_data_dir()
+        appdata = os.path.join(self.tmp, 'Roaming')
+        old_path = os.path.join(appdata, 'DarkCarnaval', 'config.json')
+        new_path = os.path.join(appdata, 'DarkCarnival', 'config.json')
+        self._write_json(old_path, {
+            'version': 3,
+            'fps': 120,
+            'grid_x': 77,
+            'display_mode': 'window',
+        })
+        with open(old_path, 'rb') as f:
+            old_before = f.read()
+        with mock.patch.object(os, 'name', 'nt'), \
+                mock.patch.dict(os.environ, {'APPDATA': appdata},
+                                clear=False):
+            cfg = config.load()
+            self.assertEqual(cfg['fps'], 120)
+            self.assertEqual(cfg['grid_x'], 77)
+            self.assertEqual(cfg['display_mode'], 'window')
+            self.assertTrue(os.path.isfile(new_path))
+            self.assertEqual(self._read_json(new_path)['fps'], 120)
+            self.assertFalse(
+                os.path.exists(os.path.join(self.base, 'config.json')))
+            with open(old_path, 'rb') as f:
+                self.assertEqual(f.read(), old_before)
+            self.assertEqual(config.load()['fps'], 120)
+
+    def test_old_user_config_wins_over_legacy_and_new_wins_over_old(self):
+        self._write_json(self.old_config, {'version': 3, 'fps': 333})
+        self._write_json(os.path.join(self.base, 'config.json'),
+                         {'version': 3, 'fps': 444})
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg = config.load(self.base)
+            self.assertEqual(cfg['fps'], 333)
+            self.assertEqual(self._read_json(self.user_config)['fps'], 333)
+            # существующий новый конфиг важнее старого пользовательского
+            self._write_json(self.user_config, {'version': 3, 'fps': 111})
+            self.assertEqual(config.load(self.base)['fps'], 111)
+            self.assertEqual(self._read_json(self.old_config)['fps'], 333)
+
+    def test_malformed_old_user_config_ignored(self):
+        os.makedirs(self.old_dir, exist_ok=True)
+        with open(self.old_config, 'w', encoding='utf-8') as f:
+            f.write('{broken')
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            self.assertEqual(config.load(self.base), config.default_config())
+            self.assertFalse(os.path.exists(self.user_config))
+
+    def test_old_user_migration_write_failure_returns_loaded(self):
+        self._write_json(self.old_config, {
+            'version': 3,
+            'fps': 144,
+            'display_mode': 'overlay',
+        })
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir), \
+                mock.patch.object(config, 'save',
+                                  side_effect=OSError('disk full')):
+            cfg = config.load(self.base)
+        self.assertEqual(cfg['fps'], 144)
+        self.assertEqual(cfg['display_mode'], 'overlay')
+        self.assertFalse(os.path.exists(self.user_config))
+        self.assertTrue(os.path.exists(self.old_config))
+
     # ---- legacy migration --------------------------------------------
 
     def test_legacy_file_migrated_to_user_dir(self):
@@ -302,7 +439,7 @@ class ConfigTests(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    # ---- program-dir config protection -------------------------------
+    # ---- repo config protection --------------------------------------
 
     def test_repo_config_not_touched(self):
         # config.json is not tracked in the repository (it lives in the

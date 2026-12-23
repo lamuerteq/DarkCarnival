@@ -5,7 +5,7 @@
 import os, sys
 import cv2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from darkcarnaval import config as cfgmod, analyzer
+from darkcarnival import config as cfgmod, analyzer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V1 = os.path.join(ROOT, '2026-12-21 17-13-48.mp4')

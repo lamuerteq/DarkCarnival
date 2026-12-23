@@ -2,9 +2,9 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title Dark Carnaval - установка
+title Dark Carnival - установка
 set "DC_ROOT=%CD%"
-echo Dark Carnaval: установка / восстановление.
+echo Dark Carnival: установка / восстановление.
 echo Папка: %CD%
 if not exist "requirements.txt" goto missing_requirements
 call "%~dp0_python.bat" /system
@@ -39,17 +39,17 @@ if errorlevel 1 goto deps_failed
 ".venv\Scripts\python.exe" -c "import tkinter" >nul 2>nul
 if errorlevel 1 goto tkinter_failed
 echo Создаю ярлык на рабочем столе...
-powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $root=$env:DC_ROOT; $desktop=[Environment]::GetFolderPath('Desktop'); $shell=New-Object -ComObject WScript.Shell; $link=$shell.CreateShortcut((Join-Path $desktop 'Dark Carnaval.lnk')); $link.TargetPath=Join-Path $root 'DarkCarnaval.bat'; $link.WorkingDirectory=$root; $link.Save()"
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $root=$env:DC_ROOT; $desktop=[Environment]::GetFolderPath('Desktop'); $shell=New-Object -ComObject WScript.Shell; $link=$shell.CreateShortcut((Join-Path $desktop 'Dark Carnival.lnk')); $link.TargetPath=Join-Path $root 'DarkCarnival.bat'; $link.WorkingDirectory=$root; $link.Save()"
 if errorlevel 1 goto shortcut_failed
-choice /c YN /n /m "Создать второй ярлык Dark Carnaval (фон)? [Y/N]: "
+choice /c YN /n /m "Создать второй ярлык Dark Carnival (фон)? [Y/N]: "
 if errorlevel 2 goto success
 if not errorlevel 1 goto success
-powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $root=$env:DC_ROOT; $desktop=[Environment]::GetFolderPath('Desktop'); $shell=New-Object -ComObject WScript.Shell; $link=$shell.CreateShortcut((Join-Path $desktop 'Dark Carnaval (фон).lnk')); $link.TargetPath=Join-Path $root 'DarkCarnaval_fon.bat'; $link.WorkingDirectory=$root; $link.Save()"
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $root=$env:DC_ROOT; $desktop=[Environment]::GetFolderPath('Desktop'); $shell=New-Object -ComObject WScript.Shell; $link=$shell.CreateShortcut((Join-Path $desktop 'Dark Carnival (фон).lnk')); $link.TargetPath=Join-Path $root 'DarkCarnival_fon.bat'; $link.WorkingDirectory=$root; $link.Save()"
 if errorlevel 1 goto shortcut_failed
 :success
 echo.
-echo Готово! Запускай Dark Carnaval с рабочего стола.
-echo Фоновый запуск: DarkCarnaval_fon.bat. F8 немедленно освобождает мышь.
+echo Готово! Запускай Dark Carnival с рабочего стола.
+echo Фоновый запуск: DarkCarnival_fon.bat. F8 немедленно освобождает мышь.
 echo Повторный запуск install.bat обновляет зависимости и восстанавливает ярлыки.
 pause
 exit /b 0
@@ -82,7 +82,7 @@ echo ОШИБКА установки библиотек. Проверь инте
 echo Нужен 64-разрядный Python с доступными колёсами библиотек из requirements.txt.
 goto failed
 :shortcut_failed
-echo ОШИБКА создания ярлыка. Окружение готово; можно запустить DarkCarnaval.bat вручную.
+echo ОШИБКА создания ярлыка. Окружение готово; можно запустить DarkCarnival.bat вручную.
 :failed
 pause
 exit /b 1

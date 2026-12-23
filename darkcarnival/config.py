@@ -1,4 +1,4 @@
-"""Настройки DarkCarnaval: пользовательская папка DarkCarnaval (не рядом с exe/bat)."""
+"""Настройки DarkCarnival: пользовательская папка DarkCarnival (не рядом с exe/bat)."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,10 @@ import os
 
 from . import vision
 
-APP_NAME = 'DarkCarnaval'
+APP_NAME = 'DarkCarnival'
+# Прежнее имя папки настроек (до переименования в v1.2.1): нужно только для
+# однократной миграции старого пользовательского config.json.
+OLD_APP_NAME = 'DarkCarnaval'
 CONFIG_NAME = 'config.json'
 
 
@@ -69,24 +72,44 @@ def _cycle_display_mode(cfg):
     return nxt
 
 
-def data_dir():
-    """Папка пользовательских данных DarkCarnaval (вне папки программы)."""
+def _user_data_dir(app_name):
+    """Папка пользовательских данных для указанного имени приложения."""
     if os.name == 'nt':
         appdata = os.environ.get('APPDATA')
         if not appdata:
             appdata = os.path.expanduser('~\\AppData\\Roaming')
-        return os.path.join(appdata, APP_NAME)
+        return os.path.join(appdata, app_name)
     xdg = os.environ.get('XDG_CONFIG_HOME')
     if xdg:
         base = xdg
     else:
         base = os.path.join(os.path.expanduser('~'), '.config')
-    return os.path.join(base, APP_NAME)
+    return os.path.join(base, app_name)
+
+
+def data_dir():
+    """Папка пользовательских данных DarkCarnival (вне папки программы)."""
+    return _user_data_dir(APP_NAME)
+
+
+def old_data_dir():
+    """Прежняя папка пользовательских данных (до переименования в v1.2.1)."""
+    return _user_data_dir(OLD_APP_NAME)
 
 
 def config_path(base_dir=None):
     """Путь к config.json в пользовательской папке (base_dir игнорируется)."""
     return os.path.join(data_dir(), CONFIG_NAME)
+
+
+def _read_config(path):
+    """Прочитать config.json; при ошибке или не-словаре вернуть None."""
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _apply_loaded(cfg, data):
@@ -107,32 +130,27 @@ def load(base_dir=None):
     cfg = default_config()
     p = config_path(base_dir)
     if os.path.exists(p):
+        data = _read_config(p)
+        if data is not None:
+            _apply_loaded(cfg, data)
+        return cfg
+    # Миграция (только если нового файла ещё нет):
+    # 1) прежняя пользовательская папка со старым именем приложения;
+    # 2) старый config.json из папки программы (base_dir).
+    data = None
+    old_user = os.path.join(old_data_dir(), CONFIG_NAME)
+    if old_user != p:
+        data = _read_config(old_user)
+    if data is None and base_dir:
+        legacy = os.path.join(base_dir, CONFIG_NAME)
+        if legacy != p:
+            data = _read_config(legacy)
+    if data is not None:
+        _apply_loaded(cfg, data)
         try:
-            with open(p, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                _apply_loaded(cfg, data)
+            save(base_dir, cfg)
         except Exception:
             pass
-        return cfg
-    # Миграция старого config.json из папки программы (только если нового ещё нет).
-    if base_dir:
-        legacy = os.path.join(base_dir, CONFIG_NAME)
-        if legacy != p and os.path.exists(legacy):
-            loaded = False
-            try:
-                with open(legacy, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    _apply_loaded(cfg, data)
-                    loaded = True
-            except Exception:
-                pass
-            if loaded:
-                try:
-                    save(base_dir, cfg)
-                except Exception:
-                    pass
     return cfg
 
 

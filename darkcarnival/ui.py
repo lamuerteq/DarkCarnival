@@ -1,4 +1,4 @@
-"""Отдельная схема поля 4x6 в стиле Dark Carnaval (без рисования поверх игры).
+"""Отдельная схема поля 4x6 в стиле Dark Carnival (без рисования поверх игры).
 
 Показываем только то, что нужно: СЕРДЦЕ и большие мешки (500); лучшие 3 ящика
 пронумерованы крупными значками (сердце первым). Малые мешки и книги не рисуем.
@@ -17,7 +17,7 @@ import tkinter.font as tkfont
 from .session import REVEAL, DROP, SHUFFLE, SETTLED, OPENING
 from .vision import N_SLOTS, COLS, BIG, HEART
 
-# --- палитра Dark Carnaval -------------------------------------------------
+# --- палитра Dark Carnival -------------------------------------------------
 BG = '#140b1f'        # фон окна: почти чёрный фиолетовый
 BG2 = '#231433'       # ячейки / панели
 FG = '#f3e9ff'
@@ -234,7 +234,7 @@ class GridWindow:
     CW, CH = 64, 56
     PAD = 10
 
-    def __init__(self, master, title='Dark Carnaval — схема поля', on_close=None, on_move=None):
+    def __init__(self, master, title='Dark Carnival — схема поля', on_close=None, on_move=None):
         self.on_close = on_close
         self.on_move = on_move
         self.win = tk.Toplevel(master)
@@ -426,7 +426,7 @@ class GridWindow:
         cx, cy = self.PAD + 7, 14
         c.create_polygon(cx, cy - 7, cx + 7, cy, cx, cy + 7, cx - 7, cy, fill=GOLD, outline='')
         c.create_polygon(cx, cy - 3, cx + 3, cy, cx, cy + 3, cx - 3, cy, fill=PURPLE, outline='')
-        c.create_text(cx + 13, cy, text='DARK CARNAVAL', anchor='w', fill=GOLD, font=self.f_brand)
+        c.create_text(cx + 13, cy, text='DARK CARNIVAL', anchor='w', fill=GOLD, font=self.f_brand)
         x = W - self.PAD
         if paused:
             x = self._badge(c, x, 5, 'ПАУЗА', '#4b3a63', FG)

@@ -135,9 +135,26 @@ class TriggerTests(unittest.TestCase):
             self.assertEqual(ev, [])
             self.assertEqual(g.stage, trigger.IDLE)
 
-    def test_title_without_countdown_does_not_start(self):
+    def test_title_without_countdown_starts(self):
+        # ранний старт: игроки встали на кнопки, отсчёт не показывался — панель + TITLE
         g, ev = run([(4.0, frame(True, 'timer_title'))])
-        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_short_single_digits_poll_then_title_starts(self):
+        # как в записи 17-13-26: DIGITS мелькнул ~0.1 с, затем TITLE
+        g, ev = run([(0.6, frame(True, 'timer_digits')),
+                     (0.12, frame(True, 'timer_digits')),
+                     (1.2, frame(True, 'timer_title'))])
+        self.assertIn('start', [e for _, e in ev])
+        self.assertEqual(g.stage, trigger.GAME)
+        t_start = [t for t, e in ev if e == 'start'][0]
+        self.assertLess(t_start - 0.72, 0.45)
+
+    def test_title_already_visible_on_arm_starts(self):
+        # панель распозналась, когда TITLE уже горит (игра началась без отсчёта)
+        g, ev = run([(3.0, frame(True, 'timer_title'))], dt=0.05)
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
 
     def test_title_with_hidden_panel_does_not_start(self):
         # цифры при видимой панели, затем TITLE, но панель на этом же кадре скрыта
@@ -154,20 +171,23 @@ class TriggerTests(unittest.TestCase):
         self.assertNotIn('start', [e for _, e in ev])
         self.assertEqual(g.stage, trigger.ARMED)
 
-    def test_end_of_game_sequence_does_not_start(self):
-        # конец игры: 0:00 → «Спасайтесь!» → (что угодно) — без старта
-        g, ev = run([(2.0, frame(True, 'timer_game')), (2.0, frame(True, 'timer_end')),
-                     (2.0, frame(True, 'timer_title'))])
+    def test_end_does_not_start_but_next_title_starts_next_game(self):
+        # «Спасайтесь!» сама по себе не старт; следующая игра может начаться
+        # без отсчёта (TITLE после END) — тогда старт срабатывает
+        g, ev = run([(2.0, frame(True, 'timer_game')), (2.0, frame(True, 'timer_end'))])
         self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+        _, ev2 = run([(1.0, frame(True, 'timer_title'))], g=g, start=4.0)
+        self.assertEqual([e for _, e in ev2], ['start'])
+        self.assertEqual(g.stage, trigger.GAME)
 
-    def test_digits_end_title_does_not_start(self):
-        # DIGITS → END → TITLE без свежих DIGITS: цепочка сброшена, только armed
+    def test_digits_end_title_starts_next_game(self):
+        # DIGITS → END → TITLE (следующая игра без нового отсчёта): старт по панели+TITLE
         g, ev = run([(2.0, frame(True, 'timer_digits')),
                      (0.5, frame(True, 'timer_end')),
                      (1.0, frame(True, 'timer_title'))])
-        self.assertEqual([e for _, e in ev], ['armed'])
-        self.assertEqual(g.stage, trigger.ARMED)
-        self.assertEqual(g.timer, TITLE)
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
 
     def test_digits_end_digits_title_still_starts(self):
         # после END новая мини-игра начинается заново с DIGITS → TITLE
@@ -178,13 +198,13 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual([e for _, e in ev], ['armed', 'start'])
         self.assertEqual(g.stage, trigger.GAME)
 
-    def test_digits_other_title_does_not_start(self):
-        # OTHER (пустая табличка) тоже разрывает цепочку DIGITS → TITLE
+    def test_digits_other_title_starts_next_game(self):
+        # OTHER (пустая табличка) не мешает старту следующей игры по панели+TITLE
         g, ev = run([(2.0, frame(True, 'timer_digits')),
                      (0.5, frame(True, None)),
                      (1.0, frame(True, 'timer_title'))])
-        self.assertEqual([e for _, e in ev], ['armed'])
-        self.assertEqual(g.stage, trigger.ARMED)
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
 
     def test_reset_after_start_allows_next_mini_game(self):
         # первая мини-игра стартовала; после конца наблюдатель сбрасывает триггер,

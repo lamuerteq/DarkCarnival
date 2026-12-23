@@ -292,7 +292,7 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 ## Публикация релиза
 
 Пошаговая инструкция: [docs/PUBLISH.md](docs/PUBLISH.md).
-После первого push тег **`v1.2.1`** запускает Windows-тесты на Python 3.12 и 3.13,
+После первого push тег **`v1.2.2`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его

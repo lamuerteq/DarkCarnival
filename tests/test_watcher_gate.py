@@ -260,12 +260,17 @@ class WatcherGateTests(unittest.TestCase):
         with patch.object(w2.session, 'update', wraps=w2.session.update) as su:
             t, _ = drive(w2, end_f, t, 2.0, dt=DT)
             self.assertEqual(w2.stage, ARMED)
-            # «Спасайтесь!» рвёт цепочку «цифры → надпись»: TITLE после него не старт
-            t, _ = drive(w2, frame(True, 'timer_title'), t, 1.0, dt=DT)
-        self.assertEqual(w2.stage, ARMED)
-        su.assert_not_called()
+            su.assert_not_called()
         self.assertFalse(w2.mouse_locked)
         self.assertFalse(any('СТАРТ' in txt for _, txt in w2.log))
+        # Следующая мини-игра может начаться сразу с TITLE (без отсчёта):
+        # панель «ИГРА В ЯЩИКИ» + TITLE на одном кадре = старт.
+        with patch.object(w2.session, 'update', wraps=w2.session.update) as su2:
+            t, _ = drive(w2, frame(True, 'timer_title'), t, 1.0, dt=DT)
+            self.assertEqual(w2.stage, GAME)
+            self.assertTrue(w2.mouse_locked)
+            su2.assert_called()
+        self.assertEqual(len([txt for _, txt in w2.log if 'СТАРТ' in txt]), 1)
 
     def test_panel_gone_abort_is_kept_as_secondary_safety(self):
         w = make_watcher(after_game='wait', lock_mouse=True)
@@ -469,21 +474,27 @@ class WatcherGateTests(unittest.TestCase):
         texts = [txt for _, txt in w.log]
         self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
         self.assertTrue(any('Спасайтесь!' in x for x in texts))
-        # повторные кадры панели с END, а затем и TITLE не запускают новую игру
+        # повторные кадры панели с END не запускают игру, но следующая игра может
+        # начаться сразу с TITLE (без отсчёта) — панель + TITLE = старт новой сессии
         starts_before = len([x for x in texts if 'СТАРТ' in x])
         with patch.object(new, 'update', wraps=new.update) as su:
             t, r = drive(w, end_f, t, 2.0, dt=DT)
             self.assertEqual(w.stage, ARMED)
             self.assertNotEqual(w.stage, GAME)
-            t, r = drive(w, frame(True, 'timer_title'), t, 1.0, dt=DT)
-            self.assertEqual(w.stage, ARMED)
             su.assert_not_called()
         self.assertIs(w.session, new)
         self.assertIsNone(new.triggered_at)
         self.assertFalse(new.mouse_locked)
+        with patch.object(new, 'update', wraps=new.update) as su2:
+            t, r = drive(w, frame(True, 'timer_title'), t, 1.0, dt=DT)
+            self.assertEqual(w.stage, GAME)
+            su2.assert_called()
+        self.assertIs(w.session, new)
+        self.assertIsNotNone(new.triggered_at)
+        self.assertTrue(new.mouse_locked)
         self.assertEqual(w.games, 1)
         texts = [txt for _, txt in w.log]
-        self.assertEqual(len([x for x in texts if 'СТАРТ' in x]), starts_before)
+        self.assertEqual(len([x for x in texts if 'СТАРТ' in x]), starts_before + 1)
         self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
 
 

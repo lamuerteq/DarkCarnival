@@ -121,8 +121,10 @@ STAGE_RU = {IDLE: 'ожидание мини-игры', ARMED: 'мини-игр�
 class GameTrigger:
     """IDLE → (подтверждённая панель «ИГРА В ЯЩИКИ») → ARMED → старт.
 
-    Старт — только когда на одном и том же кадре подтверждена панель «ИГРА В ЯЩИКИ»
-    и табличка показывает TITLE после недавних DIGITS (цепочка из TITLE_ON кадров).
+    Старт — когда на одном и том же кадре подтверждена панель «ИГРА В ЯЩИКИ»
+    и табличка показывает TITLE (цепочка из TITLE_ON кадров). Цифры обратного
+    отсчёта перед TITLE не требуются: при раннем старте (игроки встали на кнопки)
+    отсчёт может мелькнуть <0.2 с или не появиться вовсе.
 
     update() вызывается с любым шагом; сам решает, что проверять:
       IDLE  — панель раз в PANEL_EVERY_S;
@@ -189,26 +191,24 @@ class GameTrigger:
                 self._digits_t = t
                 self._title_n = 0
             elif st == TITLE:
-                if self._digits_n >= self.DIGITS_MIN and t - self._digits_t <= self.DIGITS_RECENT_S:
-                    # панель «ИГРА В ЯЩИКИ» должна быть видна на этом же кадре,
-                    # а не когда-то за последние секунды (_panel_seen_t)
-                    if not panel_checked:
-                        panel_checked = True
-                        self.panel = panel_visible(frame)
-                        if self.panel:
-                            self._panel_seen_t = t
+                # Панель «ИГРА В ЯЩИКИ» на этом же кадре. Цифры обратного отсчёта
+                # НЕ обязательны: игроки могут запустить мини-игру раньше (став на
+                # кнопки), тогда отсчёт мелькает <0.2 с или не показывается вовсе.
+                if not panel_checked:
+                    panel_checked = True
+                    self.panel = panel_visible(frame)
                     if self.panel:
-                        self._title_n += 1
-                        if self._title_n >= self.TITLE_ON:
-                            self.stage = GAME
-                            return 'start'
-                    else:
-                        self._title_n = 0
+                        self._panel_seen_t = t
+                if self.panel:
+                    self._title_n += 1
+                    if self._title_n >= self.TITLE_ON:
+                        self.stage = GAME
+                        return 'start'
                 else:
                     self._title_n = 0
             else:
-                # END («Спасайтесь!») и OTHER разрывают цепочку «цифры → надпись»:
-                # после них TITLE стартует только при свежих DIGITS
+                # END («Спасайтесь!») и OTHER не запускают игру; TITLE после них
+                # может быть началом следующей мини-игры (в т.ч. без отсчёта).
                 self._title_n = 0
                 self._digits_n = 0
                 self._digits_t = -1e9

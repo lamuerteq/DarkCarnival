@@ -1,0 +1,145 @@
+"""Настройки DarkCarnaval: пользовательская папка DarkCarnaval (не рядом с exe/bat)."""
+from __future__ import annotations
+
+import json
+import os
+
+from . import vision
+
+APP_NAME = 'DarkCarnaval'
+CONFIG_NAME = 'config.json'
+
+
+def default_config():
+    return {
+        'version': 3,
+        'window_title': 'Dota 2',
+        'fps': 60,
+        'capture': 'auto',          # auto (bettercam, при сбое mss) | mss | bettercam
+        # центры крышек 4 угловых ящиков (TL, TR, BL, BR) в пикселях клиентской области
+        'client_w': vision.REF_W,
+        'client_h': vision.REF_H,
+        'corners': [list(p) for p in vision.REF_CORNERS],
+        'lock_mouse': True,
+        'max_mouse_lock_s': 30.0,
+        'bursts_per_game': 7,
+        'after_game': 'wait',       # wait — ждать следующую игру | exit | menu
+        'close_after_unlock_s': 60.0,
+        'background': True,         # ждать панель «ИГРА В ЯЩИКИ» и таймер
+        'display_mode': 'both',     # window (схема) | overlay (ESP поверх Dota) | both
+        'loot_counts': {'big': 12, 'heart': 1},
+        'grid_x': None,             # положение окна-схемы (запоминается)
+        'grid_y': None,
+    }
+
+
+DISPLAY_MODES = ('window', 'overlay', 'both')
+DISPLAY_MODE_LABELS = {
+    'window': 'окно поверх игры',
+    'overlay': 'поверх Dota (ESP)',
+    'both': 'оба (окно + ESP)',
+}
+DEFAULT_DISPLAY_MODE = 'both'
+
+
+def _display_mode(cfg):
+    """Режим отображения из конфига; неизвестный/отсутствующий -> 'both'."""
+    try:
+        mode = cfg.get('display_mode') if cfg is not None else None
+    except Exception:
+        mode = None
+    return mode if mode in DISPLAY_MODES else DEFAULT_DISPLAY_MODE
+
+
+def _display_mode_label(mode):
+    """Человекочитаемая подпись режима отображения (неизвестный -> как 'both')."""
+    if mode not in DISPLAY_MODE_LABELS:
+        mode = DEFAULT_DISPLAY_MODE
+    return DISPLAY_MODE_LABELS[mode]
+
+
+def _cycle_display_mode(cfg):
+    """Переключить режим по кругу: window -> overlay -> both -> window.
+
+    Мутирует cfg['display_mode'] и возвращает новый режим.
+    """
+    cur = _display_mode(cfg)
+    nxt = DISPLAY_MODES[(DISPLAY_MODES.index(cur) + 1) % len(DISPLAY_MODES)]
+    cfg['display_mode'] = nxt
+    return nxt
+
+
+def data_dir():
+    """Папка пользовательских данных DarkCarnaval (вне папки программы)."""
+    if os.name == 'nt':
+        appdata = os.environ.get('APPDATA')
+        if not appdata:
+            appdata = os.path.expanduser('~\\AppData\\Roaming')
+        return os.path.join(appdata, APP_NAME)
+    xdg = os.environ.get('XDG_CONFIG_HOME')
+    if xdg:
+        base = xdg
+    else:
+        base = os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, APP_NAME)
+
+
+def config_path(base_dir=None):
+    """Путь к config.json в пользовательской папке (base_dir игнорируется)."""
+    return os.path.join(data_dir(), CONFIG_NAME)
+
+
+def _apply_loaded(cfg, data):
+    """Применить прочитанные данные к cfg: фильтр ключей и миграция версий."""
+    for k in cfg:
+        if k in data and k != 'version':
+            cfg[k] = data[k]
+    if int(data.get('version', 1) or 1) < 3:
+        # v1.2: фоновый режим — после игры ждать следующую; блокировка
+        # начинается раньше (со смены таймера), поэтому предел 30 с.
+        if cfg.get('after_game') == 'exit':
+            cfg['after_game'] = 'wait'
+        if float(cfg.get('max_mouse_lock_s', 30)) == 25.0:
+            cfg['max_mouse_lock_s'] = 30.0
+
+
+def load(base_dir=None):
+    cfg = default_config()
+    p = config_path(base_dir)
+    if os.path.exists(p):
+        try:
+            with open(p, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _apply_loaded(cfg, data)
+        except Exception:
+            pass
+        return cfg
+    # Миграция старого config.json из папки программы (только если нового ещё нет).
+    if base_dir:
+        legacy = os.path.join(base_dir, CONFIG_NAME)
+        if legacy != p and os.path.exists(legacy):
+            loaded = False
+            try:
+                with open(legacy, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    _apply_loaded(cfg, data)
+                    loaded = True
+            except Exception:
+                pass
+            if loaded:
+                try:
+                    save(base_dir, cfg)
+                except Exception:
+                    pass
+    return cfg
+
+
+def save(base_dir, cfg):
+    p = config_path(base_dir)
+    os.makedirs(data_dir(), exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)

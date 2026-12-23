@@ -1,0 +1,226 @@
+"""Фоновый старт без видео: кусочки кадров из записей вклеены в пустой кадр."""
+import os
+import unittest
+
+import cv2
+import numpy as np
+
+from darkcarnaval import trigger
+from darkcarnaval.trigger import GameTrigger, DIGITS, TITLE, END, OTHER
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
+
+
+def _img(name):
+    im = cv2.imread(os.path.join(FIX, name))
+    assert im is not None, name
+    return im
+
+
+def frame(panel=True, timer='timer_digits', size=None):
+    f = np.full((810, 1440, 3), 18, np.uint8)
+    if isinstance(panel, np.ndarray):
+        f[40:260, 0:280] = panel
+    else:
+        f[40:260, 0:280] = _img('panel_tl.jpg' if panel else 'no_panel.jpg')
+    if timer:
+        f[0:44, 656:784] = _img(timer + '.png')
+    if size:
+        f = cv2.resize(f, size, interpolation=cv2.INTER_AREA if size[0] < 1440 else cv2.INTER_LINEAR)
+    return f
+
+
+# Заголовок «ИГРА В ЯЩИКИ» в ROI 280x220 (кадр 1440x810): эталон 115x24 в точке (55, 58);
+# слово «ЯЩИКИ» начинается с колонки 56 эталона.
+_TITLE_X, _TITLE_Y = 55, 58
+_WORD_X = _TITLE_X + 56
+
+
+def _ribbon_bg(panel):
+    """Цвет тёмной ленты под заголовком (без светлых букв)."""
+    return tuple(int(v) for v in np.median(panel[84:96, 100:180].reshape(-1, 3), axis=0))
+
+
+def panel_without_title_word():
+    """Панель «ИГРА В ...»: слово «ЯЩИКИ» затёрто цветом ленты."""
+    p = _img('panel_tl.jpg').copy()
+    p[_TITLE_Y + 5:_TITLE_Y + 23, _WORD_X - 1:_TITLE_X + 115] = _ribbon_bg(p)
+    return p
+
+
+def panel_wrong_word():
+    """Панель с тем же началом «ИГРА В», но другим словом: вместо «ЯЩИКИ» вклеено «ИГРА В».
+
+    Серый шаблон целиком даёт корреляцию ~0.71 (старая проверка ложно срабатывала),
+    а строгая проверка слова «ЯЩИКИ» отклоняет такую панель.
+    """
+    p = panel_without_title_word()
+    src = p[_TITLE_Y + 5:_TITLE_Y + 23, _TITLE_X + 7:_TITLE_X + 55].copy()
+    p[_TITLE_Y + 5:_TITLE_Y + 23, _WORD_X + 6:_WORD_X + 6 + src.shape[1]] = src
+    return p
+
+
+class PixelTests(unittest.TestCase):
+    def test_panel_title_found_only_where_it_is(self):
+        self.assertTrue(trigger.panel_visible(frame(True)))
+        self.assertFalse(trigger.panel_visible(frame(False)))
+        self.assertLess(trigger.panel_score(frame(False)), 0.6)
+
+    def test_prefix_only_title_rejected(self):
+        # лента та же, «ИГРА В» на месте, а «ЯЩИКИ» нет — это не наша мини-игра
+        f = frame(panel_without_title_word())
+        self.assertFalse(trigger.panel_visible(f))
+        self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN)
+
+    def test_wrong_mini_game_title_rejected(self):
+        # «ИГРА В … ИГРА В»: то же начало и шрифт, но другое слово — не наша панель
+        f = frame(panel_wrong_word())
+        self.assertFalse(trigger.panel_visible(f))
+        self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN)
+        for size in ((1920, 1080), (1280, 720), (2560, 1440)):
+            self.assertFalse(trigger.panel_visible(frame(panel_wrong_word(), size=size)), size)
+            self.assertTrue(trigger.panel_visible(frame(True, size=size)), size)
+
+    def test_timer_states(self):
+        self.assertEqual(trigger.timer_state(frame(timer='timer_digits')), DIGITS)
+        self.assertEqual(trigger.timer_state(frame(timer='timer_game')), DIGITS)
+        self.assertEqual(trigger.timer_state(frame(timer='timer_title')), TITLE)
+        self.assertEqual(trigger.timer_state(frame(timer='timer_end')), END)
+        self.assertEqual(trigger.timer_state(frame(timer=None)), OTHER)
+
+    def test_timer_end_at_resolutions(self):
+        for size in (None, (1920, 1080), (1280, 720), (2560, 1440)):
+            self.assertEqual(trigger.timer_state(frame(timer='timer_end', size=size)), END, size)
+
+    def test_other_resolutions(self):
+        for size in ((1920, 1080), (1280, 720), (2560, 1440)):
+            self.assertTrue(trigger.panel_visible(frame(True, size=size)), size)
+            self.assertEqual(trigger.timer_state(frame(timer='timer_digits', size=size)), DIGITS, size)
+            self.assertEqual(trigger.timer_state(frame(timer='timer_title', size=size)), TITLE, size)
+            self.assertEqual(trigger.timer_state(frame(timer='timer_end', size=size)), END, size)
+
+
+def run(seq, dt=0.05, g=None, start=0.0):
+    """seq: [(секунд, кадр)] → список (t, событие)."""
+    if g is None:
+        g = GameTrigger()
+    t = start
+    events = []
+    for dur, f in seq:
+        end = t + dur
+        while t < end:
+            if g.due(t):
+                ev = g.update(f, t)
+                if ev:
+                    events.append((round(t, 2), ev))
+            t += dt
+    return g, events
+
+
+class TriggerTests(unittest.TestCase):
+    def test_countdown_then_title_starts(self):
+        g, ev = run([(2.0, frame(True, 'timer_digits')), (1.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertLess(ev[1][0] - 2.0, 0.35)          # не позже 0.35 с после смены
+
+    def test_no_panel_never_arms(self):
+        g, ev = run([(3.0, frame(False, 'timer_digits')), (3.0, frame(False, 'timer_title'))])
+        self.assertEqual(ev, [])
+        self.assertEqual(g.stage, trigger.IDLE)
+
+    def test_wrong_mini_game_never_arms_or_starts(self):
+        # чужая мини-игра: своя панель с тем же началом «ИГРА В», цифры → «САЙДШОУ N»
+        for panel in (panel_without_title_word(), panel_wrong_word()):
+            g, ev = run([(2.0, frame(panel, 'timer_digits')), (1.0, frame(panel, 'timer_title'))])
+            self.assertEqual(ev, [])
+            self.assertEqual(g.stage, trigger.IDLE)
+
+    def test_title_without_countdown_does_not_start(self):
+        g, ev = run([(4.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+
+    def test_title_with_hidden_panel_does_not_start(self):
+        # цифры при видимой панели, затем TITLE, но панель на этом же кадре скрыта
+        g, ev = run([(2.0, frame(True, 'timer_digits')), (1.0, frame(False, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+
+    def test_panel_hidden_before_title_does_not_start(self):
+        # панель пропала на один кадр, а TITLE пришёл, пока панели всё ещё нет:
+        # старого _panel_seen_t недостаточно, нужна подтверждённая панель в текущем кадре
+        g, ev = run([(2.0, frame(True, 'timer_digits')),
+                     (0.05, frame(False, 'timer_digits')),
+                     (1.0, frame(False, 'timer_title'))])
+        self.assertNotIn('start', [e for _, e in ev])
+        self.assertEqual(g.stage, trigger.ARMED)
+
+    def test_end_of_game_sequence_does_not_start(self):
+        # конец игры: 0:00 → «Спасайтесь!» → (что угодно) — без старта
+        g, ev = run([(2.0, frame(True, 'timer_game')), (2.0, frame(True, 'timer_end')),
+                     (2.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+
+    def test_digits_end_title_does_not_start(self):
+        # DIGITS → END → TITLE без свежих DIGITS: цепочка сброшена, только armed
+        g, ev = run([(2.0, frame(True, 'timer_digits')),
+                     (0.5, frame(True, 'timer_end')),
+                     (1.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+        self.assertEqual(g.timer, TITLE)
+
+    def test_digits_end_digits_title_still_starts(self):
+        # после END новая мини-игра начинается заново с DIGITS → TITLE
+        g, ev = run([(2.0, frame(True, 'timer_digits')),
+                     (0.5, frame(True, 'timer_end')),
+                     (2.0, frame(True, 'timer_digits')),
+                     (1.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_digits_other_title_does_not_start(self):
+        # OTHER (пустая табличка) тоже разрывает цепочку DIGITS → TITLE
+        g, ev = run([(2.0, frame(True, 'timer_digits')),
+                     (0.5, frame(True, None)),
+                     (1.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+
+    def test_reset_after_start_allows_next_mini_game(self):
+        # первая мини-игра стартовала; после конца наблюдатель сбрасывает триггер,
+        # и следующая мини-игра снова проходит DIGITS → TITLE
+        g, ev = run([(2.0, frame(True, 'timer_digits')),
+                     (1.0, frame(True, 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
+        g.reset()
+        self.assertEqual(g.stage, trigger.IDLE)
+        self.assertEqual(g.timer, OTHER)
+        _, ev2 = run([(2.0, frame(True, 'timer_digits')),
+                      (1.0, frame(True, 'timer_title'))], g=g, start=10.0)
+        self.assertEqual([e for _, e in ev2], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_end_without_panel_never_arms_or_starts(self):
+        g, ev = run([(3.0, frame(False, 'timer_end')),
+                     (2.0, frame(False, 'timer_title'))])
+        self.assertEqual(ev, [])
+        self.assertEqual(g.stage, trigger.IDLE)
+
+    def test_end_with_panel_arms_but_does_not_start(self):
+        g, ev = run([(3.0, frame(True, 'timer_end'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+
+    def test_panel_gone_returns_to_idle(self):
+        g, ev = run([(2.0, frame(True, 'timer_digits')), (10.0, frame(False, None))])
+        self.assertEqual([e for _, e in ev], ['armed', 'idle'])
+
+    def test_idle_is_cheap(self):
+        g = GameTrigger()
+        checks = sum(1 for i in range(600) if g.due(i / 60) and g.update(frame(False, None), i / 60) is None)
+        self.assertLessEqual(checks, 21)            # 10 с при 60 к/с → ~2 проверки в секунду
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,491 @@
+"""Watcher gate tests: start only via panel+timer trigger, END banner finishes game."""
+import os
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from darkcarnaval import config, trigger
+from darkcarnaval.session import IDLE as PH_IDLE, SETTLED as PH_SETTLED, SHUFFLE as PH_SHUFFLE
+from darkcarnaval.trigger import ARMED, DIGITS, END, GAME, IDLE, TITLE
+from darkcarnaval.vision import Grid
+from darkcarnaval.watcher import Watcher
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
+DT = 0.05
+
+
+def _img(name):
+    im = cv2.imread(os.path.join(FIX, name))
+    assert im is not None, name
+    return im
+
+
+def frame(panel=True, timer='timer_digits', loot=False):
+    f = np.full((810, 1440, 3), 18, np.uint8)
+    if isinstance(panel, np.ndarray):
+        f[40:260, 0:280] = panel
+    else:
+        f[40:260, 0:280] = _img('panel_tl.jpg' if panel else 'no_panel.jpg')
+    if timer:
+        f[0:44, 656:784] = _img(timer + '.png')
+    if loot:
+        rng = np.random.RandomState(7)
+        f[120:720, 300:1250] = rng.randint(0, 255, (600, 950, 3), dtype=np.uint8)
+    return f
+
+
+def make_watcher(**opts):
+    cfg = config.default_config()
+    cfg.update(opts)
+    grid = Grid.from_config(cfg, 1440, 810)
+    return Watcher(grid, cfg, simulate=True, background=True)
+
+
+def drive(w, f, t, duration, dt=DT):
+    end = t + duration
+    res = None
+    while t < end - 1e-9:
+        res = w.update(f, t)
+        t += dt
+    return t, res
+
+
+def start_real(w, t=0.0):
+    t, _ = drive(w, frame(True, 'timer_digits'), t, 2.0)
+    t, res = drive(w, frame(True, 'timer_title'), t, 0.6)
+    return t, res
+
+
+def start_mock(w, t=0.0, f=None):
+    if f is None:
+        f = frame(True, 'timer_digits')
+    with patch.object(w.trigger, 'due', return_value=True), \
+            patch.object(w.trigger, 'update', return_value='start'):
+        return w.update(f, t)
+
+
+class WatcherGateTests(unittest.TestCase):
+    def test_idle_never_starts_by_loot_or_calls_session_update(self):
+        w = make_watcher(lock_mouse=True)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.wants_fps(), 4)
+        loot = frame(False, None, loot=True)
+        with patch.object(w.session, 'update', wraps=w.session.update) as su:
+            drive(w, loot, 0.0, 2.0, dt=0.25)
+            self.assertEqual(w.stage, IDLE)
+            su.assert_not_called()
+        self.assertFalse(w.mouse_locked)
+        self.assertEqual(w.session.phase, PH_IDLE)
+        self.assertFalse(any('СТАРТ' in txt for _, txt in w.log))
+
+    def test_armed_never_starts_by_loot_or_calls_session_update(self):
+        w = make_watcher(lock_mouse=True)
+        f = frame(True, 'timer_digits', loot=True)
+        self.assertTrue(trigger.panel_visible(f))
+        self.assertEqual(trigger.timer_state(f), trigger.DIGITS)
+        with patch.object(w.session, 'update', wraps=w.session.update) as su:
+            t, _ = drive(w, f, 0.0, 2.0, dt=DT)
+            self.assertEqual(w.stage, ARMED)
+            self.assertEqual(w.trigger.stage, ARMED)
+            self.assertEqual(w.wants_fps(), 15)
+            t, _ = drive(w, f, t, 1.5, dt=DT)
+            self.assertEqual(w.stage, ARMED)
+            su.assert_not_called()
+        self.assertFalse(w.mouse_locked)
+        self.assertFalse(any('СТАРТ' in txt for _, txt in w.log))
+
+    def test_background_false_is_still_gated_and_starts_in_idle(self):
+        cfg = config.default_config()
+        cfg['lock_mouse'] = True
+        grid = Grid.from_config(cfg, 1440, 810)
+        w = Watcher(grid, cfg, simulate=True, background=False)
+        self.assertFalse(w.background)
+        self.assertEqual(w.stage, IDLE)
+        f = frame(True, 'timer_digits', loot=True)
+        with patch.object(w.session, 'update', wraps=w.session.update) as su:
+            drive(w, f, 0.0, 2.0, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        su.assert_not_called()
+        self.assertFalse(w.mouse_locked)
+        self.assertFalse(any('СТАРТ' in txt for _, txt in w.log))
+        # TITLE при видимой панели после DIGITS — вот теперь старт
+        t, res = drive(w, frame(True, 'timer_title'), 2.0, 0.8, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(w.trigger.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        self.assertIsNotNone(w.session.triggered_at)
+        self.assertTrue(w.mouse_locked)
+        self.assertTrue(any('СТАРТ' in txt for _, txt in w.log))
+
+    def test_trigger_start_enters_game_and_logs_start(self):
+        w = make_watcher(lock_mouse=True)
+        t, _ = drive(w, frame(True, 'timer_digits'), 0.0, 2.0)
+        self.assertEqual(w.stage, ARMED)
+        self.assertFalse(w.mouse_locked)
+        t, res = drive(w, frame(True, 'timer_title'), t, 0.8)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        self.assertIsNotNone(w.session.triggered_at)
+        self.assertTrue(w.session.mouse_locked)
+        self.assertTrue(res.mouse_locked)
+        self.assertEqual(w.wants_fps(42), 42)
+        self.assertTrue(any('СТАРТ' in txt for _, txt in w.log))
+        self.assertEqual(w.games, 0)
+        self.assertIsNone(w.last_game)
+
+    def test_end_banner_wait_mode_finishes_and_returns_to_idle(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self.assertEqual(w.stage, GAME)
+        old = w.session
+        self.assertTrue(old.mouse_locked)
+        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+            res = w.update(frame(False, None), t + 0.3)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(res.stage, IDLE)
+        self.assertEqual(res.phase, PH_IDLE)
+        self.assertFalse(res.has_answer)
+        self.assertFalse(res.finished)
+        self.assertFalse(res.mouse_locked)
+        self.assertFalse(res.paused)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertIsNot(w.session, old)
+        self.assertEqual(w.session.phase, PH_IDLE)
+        self.assertFalse(w.session.has_answer)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertFalse(w.finished)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.trigger.stage, IDLE)
+        texts = [txt for _, txt in w.log]
+        self.assertTrue(any('Спасайтесь!' in x for x in texts))
+        self.assertTrue(any('игра окончена, жду следующую' in x for x in texts))
+        # результат watcher после возврата в ожидание — тоже idle
+        r2 = w.result()
+        self.assertEqual(r2.stage, IDLE)
+        self.assertFalse(r2.has_answer)
+        self.assertFalse(r2.finished)
+
+    def test_end_banner_finishes_paused_session_without_bursts(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        self.assertTrue(old.mouse_locked)
+        old.toggle_pause()                      # F8: разблокировали и поставили на паузу
+        self.assertTrue(old.paused)
+        self.assertFalse(old.mouse_locked)
+        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+            res = w.update(frame(False, None), 40.0)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(res.stage, IDLE)
+        self.assertFalse(res.finished)
+        self.assertFalse(res.mouse_locked)
+        self.assertFalse(res.has_answer)
+        self.assertFalse(w.finished)
+        self.assertEqual(w.session.phase, PH_IDLE)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertTrue(any('игра окончена, жду следующую' in x for _, x in w.log))
+        self.assertTrue(any('Спасайтесь!' in x for _, x in w.log))
+
+    def test_end_banner_exit_mode_finishes_watcher(self):
+        w = make_watcher(after_game='exit', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+            res = w.update(frame(False, None), 0.3)
+        self.assertTrue(w.finished)
+        self.assertTrue(res.finished)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertFalse(res.mouse_locked)
+        self.assertTrue(res.paused)
+        self.assertEqual(res.phase, PH_IDLE)
+        res2 = w.update(frame(True, 'timer_title'), 10.0)
+        self.assertTrue(res2.finished)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(w.games, 1)
+
+    def test_second_game_can_start_after_end_in_wait_mode(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self.assertEqual(w.stage, GAME)
+        first = w.session
+        with patch('darkcarnaval.watcher.timer_state', return_value=END):
+            w.update(frame(False, None), t + 0.3)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, first)
+        second = w.session
+        self.assertIsNot(second, first)
+        t += 0.3
+        t, _ = drive(w, frame(True, 'timer_digits'), t, 2.0)
+        self.assertEqual(w.stage, ARMED)
+        self.assertIs(w.session, second)
+        self.assertFalse(second.mouse_locked)
+        t, res = drive(w, frame(True, 'timer_title'), t, 0.8)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        self.assertIs(w.session, second)
+        self.assertIsNotNone(second.triggered_at)
+        self.assertTrue(second.mouse_locked)
+        self.assertEqual(len([txt for _, txt in w.log if 'СТАРТ' in txt]), 2)
+        self.assertEqual(w.games, 1)
+
+    def test_end_banner_in_idle_and_armed_never_starts(self):
+        w = make_watcher(lock_mouse=True)
+        end_f = frame(True, 'timer_end')
+        self.assertEqual(trigger.timer_state(end_f), END)
+        with patch.object(w.session, 'update', wraps=w.session.update) as su:
+            t, _ = drive(w, end_f, 0.0, 0.3, dt=DT)
+            self.assertEqual(w.stage, IDLE)
+            t, _ = drive(w, end_f, t, 1.2, dt=DT)
+        self.assertNotEqual(w.stage, GAME)
+        self.assertFalse(w.mouse_locked)
+        su.assert_not_called()
+        self.assertFalse(any('СТАРТ' in txt for _, txt in w.log))
+
+        w2 = make_watcher(lock_mouse=True)
+        t, _ = drive(w2, frame(True, 'timer_digits'), 0.0, 2.0, dt=DT)
+        self.assertEqual(w2.stage, ARMED)
+        with patch.object(w2.session, 'update', wraps=w2.session.update) as su:
+            t, _ = drive(w2, end_f, t, 2.0, dt=DT)
+            self.assertEqual(w2.stage, ARMED)
+            # «Спасайтесь!» рвёт цепочку «цифры → надпись»: TITLE после него не старт
+            t, _ = drive(w2, frame(True, 'timer_title'), t, 1.0, dt=DT)
+        self.assertEqual(w2.stage, ARMED)
+        su.assert_not_called()
+        self.assertFalse(w2.mouse_locked)
+        self.assertFalse(any('СТАРТ' in txt for _, txt in w2.log))
+
+    def test_panel_gone_abort_is_kept_as_secondary_safety(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        # панели нет, лута нет, волн нет: через GAME_PANEL_GONE_S — ложный старт
+        t = 0.3
+        with patch('darkcarnaval.watcher.timer_state', return_value=trigger.OTHER):
+            while t < 12.0 and w.stage == GAME:
+                w.update(frame(False, None), t)
+                t += 0.5
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.games, 0)
+        self.assertIsNone(w.last_game)
+        self.assertTrue(old.aborted)
+        self.assertFalse(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertIsNot(w.session, old)
+        self.assertTrue(any('ложный старт' in txt for _, txt in w.log))
+
+    def test_end_banner_at_abort_boundary_wins_without_false_start(self):
+        # Ровно на 15-й секунде без лута Session готов отметить ложный старт.
+        # Если на этом же кадре табличка показывает «Спасайтесь!», END должен
+        # выиграть чисто: без abort и без «ложный старт» в логе.
+        w = make_watcher(after_game='exit', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        self.assertTrue(old.mouse_locked)
+        t = 0.0
+        with patch('darkcarnaval.watcher.timer_state', return_value=trigger.OTHER):
+            while t < 15.0 - 1e-9:
+                w.update(frame(True, 'timer_digits'), t)
+                t += DT
+        self.assertEqual(w.stage, GAME)
+        self.assertFalse(old.aborted)
+        self.assertFalse(old.finished)
+        self.assertEqual(w.games, 0)
+        end_f = frame(True, 'timer_end')
+        self.assertTrue(trigger.panel_visible(end_f))
+        self.assertEqual(trigger.timer_state(end_f), END)
+        with patch.object(old, 'update', wraps=old.update) as su:
+            res = w.update(end_f, 15.25)
+            su.assert_not_called()        # END обработан до Session.update
+        self.assertFalse(old.aborted)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(w.finished)
+        self.assertTrue(res.finished)
+        self.assertTrue(res.paused)
+        self.assertFalse(res.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertFalse(any('ложный старт' in x for x in texts))
+        ended = [x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]
+        self.assertEqual(len(ended), 1)
+        self.assertTrue(any('Спасайтесь!' in x for x in ended))
+
+    def test_end_banner_between_timer_polls_wins_at_abort_boundary(self):
+        # Сетка кадров 0.03 с не выровнена с опросом таймера раз в 0.2 с:
+        # последний опрос — на 14.91, следующий был бы только на 15.12.
+        # На 15.0 Session уже готов отметить ложный старт, но на кадре
+        # «Спасайтесь!» — END обязан выиграть на не-опросном кадре.
+        w = make_watcher(after_game='exit', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        self.assertTrue(old.mouse_locked)
+        f_other = frame(True, None)
+        self.assertEqual(trigger.timer_state(f_other), trigger.OTHER)
+        t = 0.0
+        while t < 14.99:
+            w.update(f_other, t)
+            t += 0.03
+        self.assertAlmostEqual(t, 15.0, places=6)      # последний кадр был ~14.97
+        self.assertAlmostEqual(w._timer_at, 14.91, places=6)
+        self.assertLess(15.0 - w._timer_at, 0.2 - 1e-9)  # опрос на 15.0 НЕ должен был случиться
+        self.assertFalse(old.aborted)
+        self.assertFalse(old.finished)
+        self.assertEqual(w.games, 0)
+        end_f = frame(True, 'timer_end')
+        self.assertTrue(trigger.panel_visible(end_f))
+        self.assertEqual(trigger.timer_state(end_f), END)
+        with patch.object(old, 'update', wraps=old.update) as su:
+            res = w.update(end_f, 15.0)
+            su.assert_not_called()        # END обработан до Session.update
+        self.assertFalse(old.aborted)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(w.finished)
+        self.assertTrue(res.finished)
+        self.assertTrue(res.paused)
+        self.assertFalse(res.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertFalse(any('ложный старт' in x for x in texts))
+        ended = [x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]
+        self.assertEqual(len(ended), 1)
+        self.assertTrue(any('Спасайтесь!' in x for x in ended))
+
+    def test_abort_at_boundary_with_timer_other_still_resets_without_game(self):
+        # Тот же не-опросный кадр на 15.0, но табличка OTHER (не END):
+        # обычный ложный старт обязан сработать и не засчитать игру.
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        start_mock(w, t=0.0)
+        old = w.session
+        f_other = frame(True, None)
+        self.assertEqual(trigger.timer_state(f_other), trigger.OTHER)
+        t = 0.0
+        while t < 14.99:
+            w.update(f_other, t)
+            t += 0.03
+        self.assertAlmostEqual(t, 15.0, places=6)
+        self.assertAlmostEqual(w._timer_at, 14.91, places=6)
+        self.assertEqual(w.stage, GAME)
+        self.assertFalse(old.aborted)
+        res = w.update(f_other, 15.0)
+        self.assertTrue(old.aborted)
+        self.assertFalse(old.finished)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.games, 0)
+        self.assertIsNone(w.last_game)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.trigger.stage, IDLE)
+        self.assertIsNot(w.session, old)
+        self.assertEqual(w.session.phase, PH_IDLE)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertFalse(w.finished)
+        self.assertFalse(res.finished)
+        self.assertEqual(res.stage, IDLE)
+        self.assertFalse(res.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertTrue(any('ложный старт' in x for x in texts))
+        self.assertFalse(any('Спасайтесь!' in x for x in texts))
+        self.assertFalse(any('ИГРА ЗАКОНЧИЛАСЬ' in x for x in texts))
+
+    def test_stale_result_is_refreshed_when_timer_pauses_session(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        start_mock(w, t=0.0)
+        sess = w.session
+        self.assertEqual(w.stage, GAME)
+        self.assertTrue(sess.mouse_locked)
+        self.assertFalse(sess.paused)
+        sess.phase = PH_SHUFFLE
+        sess.decoder.bursts = [dict(quality=1)]
+        sess.decoder.in_burst = False
+        # ровное серое поле: все крышки «на месте», волна не стартует
+        f = np.full((810, 1440, 3), 100, np.uint8)
+        f[40:260, 0:280] = _img('panel_tl.jpg')
+        f[0:44, 656:784] = _img('timer_title.png')
+        with patch('darkcarnaval.watcher.timer_state', return_value=TITLE):
+            r0 = w.update(f, 0.25)
+        self.assertFalse(r0.paused)
+        self.assertTrue(r0.mouse_locked)
+        self.assertEqual(r0.phase, PH_SHUFFLE)
+        with patch('darkcarnaval.watcher.timer_state', return_value=DIGITS):
+            r1 = w.update(f, 0.5)
+            self.assertFalse(r1.paused)
+            self.assertEqual(r1.phase, PH_SHUFFLE)
+            self.assertTrue(r1.mouse_locked)
+            # второй кадр DIGITS после TITLE запускает выбор → note_timer паузит
+            res = w.update(f, 0.75)
+        self.assertTrue(sess.paused)
+        self.assertTrue(res.paused)
+        self.assertFalse(res.mouse_locked)
+        self.assertIn(res.phase, (PH_SETTLED, 'settled'))
+        self.assertTrue(res.has_answer)
+        self.assertFalse(res.finished)
+
+    def test_real_end_fixture_with_panel_finishes_once_and_never_restarts_tracking(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self.assertEqual(w.stage, GAME)
+        old = w.session
+        self.assertTrue(old.mouse_locked)
+        end_f = frame(True, 'timer_end')
+        self.assertTrue(trigger.panel_visible(end_f))
+        self.assertEqual(trigger.timer_state(end_f), END)
+        # END при видимой панели: опрос таймера раз в 0.2 с должен увидеть надпись
+        res = None
+        limit = t + 2.0
+        while t < limit and w.games == 0:
+            res = w.update(end_f, t)
+            t += DT
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.aborted)
+        self.assertFalse(old.mouse_locked)
+        new = w.session
+        self.assertIsNot(new, old)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(res.stage, IDLE)
+        self.assertEqual(res.phase, PH_IDLE)
+        self.assertFalse(res.has_answer)
+        self.assertFalse(res.finished)
+        self.assertFalse(res.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
+        self.assertTrue(any('Спасайтесь!' in x for x in texts))
+        # повторные кадры панели с END, а затем и TITLE не запускают новую игру
+        starts_before = len([x for x in texts if 'СТАРТ' in x])
+        with patch.object(new, 'update', wraps=new.update) as su:
+            t, r = drive(w, end_f, t, 2.0, dt=DT)
+            self.assertEqual(w.stage, ARMED)
+            self.assertNotEqual(w.stage, GAME)
+            t, r = drive(w, frame(True, 'timer_title'), t, 1.0, dt=DT)
+            self.assertEqual(w.stage, ARMED)
+            su.assert_not_called()
+        self.assertIs(w.session, new)
+        self.assertIsNone(new.triggered_at)
+        self.assertFalse(new.mouse_locked)
+        self.assertEqual(w.games, 1)
+        texts = [txt for _, txt in w.log]
+        self.assertEqual(len([x for x in texts if 'СТАРТ' in x]), starts_before)
+        self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

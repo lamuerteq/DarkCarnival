@@ -1,0 +1,13 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+config.json
+out/
+*.mp4
+*.mkv
+build/
+dist/
+*.spec
+*.exe
+*.zip

@@ -1,0 +1,59 @@
+# Untested until the first push to GitHub / Не проверено до первого push.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: x64
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Unit tests (no videos required)
+        run: python -m unittest discover -s tests -v
+
+  release:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+          cache: pip
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build console executable
+        run: >-
+          pyinstaller --onefile --name DarkCarnaval --console
+          --collect-submodules darkcarnaval
+          --collect-submodules bettercam --collect-submodules comtypes
+          --hidden-import win32api --hidden-import win32con --hidden-import win32gui
+          run_darkcarnaval.py
+      - name: Archive tagged source
+        run: git archive --format=zip --prefix=DarkCarnaval/ --output=DarkCarnaval.zip HEAD
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/DarkCarnaval.exe
+            DarkCarnaval.zip
+          fail_on_unmatched_files: true

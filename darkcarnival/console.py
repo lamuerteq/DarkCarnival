@@ -84,7 +84,7 @@ def print_banner(version: str, lines: list[str], options: list[tuple[str, str]])
     clear_screen()
     w = BOX_W
     _print(f'  {PURPLE}╔{"═" * w}╗{RESET}')
-    title = f'  {GOLD}♦  D A R K   C A R N A V A L  ♦{RESET}'
+    title = f'  {GOLD}♦  D A R K   C A R N I V A L  ♦{RESET}'
     _print(_box_line(title, w))
     sub = f'  {WHITE}трекер мини-игры «Игра в ящики»{RESET}  {DIM}v{version}{RESET}'
     _print(_box_line(sub, w))

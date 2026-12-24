@@ -98,7 +98,8 @@ ESP-оверлея и захвата по-прежнему нужен безра
 2. В ожидании ищет слева панель **«ИГРА В ЯЩИКИ»** (русский интерфейс) или
    **«MYSTERY SHUFFLE»** (английский); сетка скрыта. Проверяется весь текст
    заголовка (бинарная маска текста + слово «ЯЩИКИ» / оба слова «MYSTERY» и
-   «SHUFFLE»), а не только лента.
+   «SHUFFLE»), а не только лента. Шаблоны заголовка учитывают небольшой масштаб
+   HUD (0.90–1.10).
 3. Старт — только когда **в одном и том же кадре** панель «ИГРА В ЯЩИКИ» /
    «MYSTERY SHUFFLE» видна **и** верхний таймер сменился с обратного отсчёта
    (цифры, «САЙДШОУ N» / «SIDESHOW N» + `0:20`) на одну надпись
@@ -111,7 +112,8 @@ ESP-оверлея и захвата по-прежнему нужен безра
 5. Трекер отслеживает **7 волн**, затем ставит наблюдение на паузу и освобождает мышь.
    После 7 волн карта фиксируется: содержимое ящиков больше не меняется
    (перемешивание закончено), отслеживается только то, какие ящики открыты или
-   исчезли.
+   исчезли. Появление баннера «НАЧАЛИ» (в английском интерфейсе — `BEGIN`)
+   подтверждает начало выбора и служит резервной разблокировкой.
 6. Смотри топ-3 на сетке и выбирай ящики сам. Открытые ящики вычёркиваются;
    низкая уверенность отмечается, а не выдаётся за точный ответ.
 7. Когда сверху появляется «САЙДШОУ N» + **«Спасайтесь!»** (в английском
@@ -157,10 +159,11 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 Схема всегда поверх окон. Windows 10 2004+ позволяет исключать её из захвата;
 если консоль предупреждает, что это не удалось, вынеси сетку за пределы поля.
-Распознавание рассчитано на русский и английский интерфейс и обычный масштаб 16:9; калибровка
-в меню убрана и при другом масштабе/разрешении выполняется только вручную через
-`client_w`, `client_h`, `corners` в `config.json` (для разработчиков) — не
-полагайся на результат вслепую.
+Распознавание рассчитано на русский и английский интерфейс и обычный масштаб 16:9;
+небольшой зум HUD (0.90–1.10) учтён в автостарте, но точность геометрии ядра при
+зуме не настраивалась. Калибровка в меню убрана и при другом масштабе/разрешении
+выполняется только вручную через `client_w`, `client_h`, `corners` в `config.json`
+(для разработчиков) — не полагайся на результат вслепую.
 
 ### Меню
 
@@ -233,12 +236,48 @@ ESP-оверлея и захвата по-прежнему нужен безра
 две ошибки последней волны — оба слота помечены «?». Отрезки без старта игры
 (обратный отсчёт, конец игры, нет панели) не запускают ни игру, ни блокировку.
 На трёх играх от 24.12 при 720p30 перемешивание даёт 70/70 пар.
+На английском интерфейсе полная игра проверена: показ лута 24/24, волны 7/7.
+В стресс-тестах на клипах с искажениями — 0 ошибок без пометки «?».
 
 Старт в фоновом режиме требует совпадения **в одном кадре** подтверждённой
 панели «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» и смены верхнего таймера с цифр на
 «САЙДШОУ N» / «SIDESHOW N»; запасного старта по луту нет. Рабочий стол, табло
 после игры, другие мини-игры («ЗА КУЛИСАМИ», «ЗАДАНИЯ» / «OBJECTIVES») трекер
 не запускают и мышь не блокируют.
+
+### Устойчивость (v1.2.5)
+
+- **Автостарт и зум.** Панели «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» ищутся
+  шаблонами на масштабах 0.90–1.10 с шагом 0.025 (шаблоны закэшированы, есть
+  ранний выход), для верхнего таймера добавлен fallback 0.90–0.975. Небольшой
+  зум HUD (например, 0.95 + 720p + шум) больше не ломает автостарт; чужие
+  панели по-прежнему отклоняются, обычные тайминги старта не меняются.
+  Английский баннер `BEGIN` распознаётся вместе с русским «НАЧАЛИ».
+- **Показ лута и уверенность.** Допуск привязки золота расширен вниз и в стороны,
+  а компактные компоненты кучи суммируются (помогает, если лут чуть ниже сетки
+  крышек или разрезан травой); метрики на эталонах не изменились. Сердце
+  проверяется по компактности и площади красного пятна: крупные красные
+  препятствия больше не перехватывают ♥, а несколько или отсутствие сердец дают
+  низкую уверенность. Инородный окклюдер над слотом ограничивает уверенность
+  ≤0.3; приоритет 12 больших мешков помечает неоднозначные слоты; слабые волны
+  с малым запасом или качеством отклоняются и снижают уверенность карты до ≤0.35
+  — честное «?» вместо уверенной ошибки.
+- **Открытия ящиков.** Занятость и HSV-признаки отличают героя на целом ящике
+  (цветные/насыщенные пиксели не копят пустоту) от настоящего разбитого ящика
+  (тёмный малокрасочный пустой пьедестал, удержание ~0.25 с); яркая вспышка и
+  чёрные кадры игнорируются, повторное закрытие требует 0.70 с. На записях
+  2, 4, 5, 6 и RU/EN — 0 ложных открытий от героя; реальные открытия совпадают.
+
+### Известные ограничения
+
+- Новые арены и движущаяся камера (например, запись 12-03-03: сдвинутая арена и
+  панорамирование между показом и перемешиванием) по-прежнему не поддерживаются
+  ядром `Session` с фиксированной сеткой; следующий большой шаг — единая
+  регистрация камеры / авто-калибровка.
+- При ≥4 постоянных препятствиях во время перемешивания декодирование волн может
+  блокироваться; сомнительные слоты при этом честно помечаются «?».
+- На стресс-клипе с зумом 0.95 старт срабатывает корректно, но точность геометрии
+  core vision при зуме не настроена.
 
 Для сообщения об ошибке приложи журнал консоли, время проблемного момента,
 разрешение, способ захвата (`capture`) и `config.json` без личных данных.
@@ -272,9 +311,10 @@ ESP-оверлея и захвата по-прежнему нужен безра
 табло после игры и рабочий стол трекер не запускают. Также проверь, что
 Dota 2 — активное окно на переднем плане.
 
-**Другой масштаб или разрешение?** Калибровки в меню больше нет: `client_w`,
-`client_h` и `corners` в `config.json` правятся вручную (для разработчиков);
-без этого распознавание может ошибаться.
+**Другой масштаб или разрешение?** Небольшой зум HUD (0.90–1.10) учтён в
+автостарте, но точность геометрии ядра при зуме не настраивалась. Калибровки в
+меню больше нет: `client_w`, `client_h` и `corners` в `config.json` правятся
+вручную (для разработчиков); без этого распознавание может ошибаться.
 
 **Камера продолжает двигаться при блокировке?** Сразу **F8**, затем отключи
 блокировку через **меню 2** или `"lock_mouse": false` в `config.json`. Сообщи
@@ -293,7 +333,7 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 
 ## Публикация релиза
 
-После первого push тег **`v1.2.4`** запускает Windows-тесты на Python 3.12 и 3.13,
+После первого push тег **`v1.2.5`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его
@@ -342,11 +382,36 @@ is 0.06 s and robust at 30 fps. At 30 fps the shuffle now completes the lone
 pair correctly (`(9,16)` in wave 4) with fewer confidence-taint false “?” on
 same-class swaps — 70/70 pairs at 720p30; Russian and English UI supported.
 
+**Start, zoom and English UI (v1.2.5).** The English `BEGIN` announcement
+banner is recognized alongside Russian «НАЧАЛИ»; a full English-UI game is
+verified at 24/24 reveal and 7/7 waves. Panel templates for both UIs are matched
+at HUD scales 0.90–1.10 in 0.025 steps (cached, with early exit), and the timer
+ROI falls back over 0.90–0.975. Slight HUD zoom (e.g. 0.95 + 720p + noise) no
+longer breaks auto-start; wrong panels are still rejected, and normal start
+timings are unchanged.
+
+**Reveal confidence and openings (v1.2.5).** Loot anchoring tolerates a wider
+downward/horizontal offset and sums compact gold components (loot slightly
+below the lid grid or split by grass); metrics on the reference clips are
+unchanged. Heart validation uses red-blob compactness/area, so huge red
+obstacles cannot hijack ♥, while multiple or missing hearts get low confidence.
+Foreign-occluder detection caps slot confidence at ≤0.3; the 12-bag count prior
+flags ambiguous slots; low-margin/low-quality waves are rejected and taint map
+confidence to ≤0.35 — an honest “?” instead of a confident wrong slot. Stress
+tests on augmented clips show 0 wrong-unflagged slots. Opening detection uses
+occupancy plus HSV features: colorful/saturated pixels from a hero over an
+intact crate do not accumulate emptiness, whereas a real broken crate leaves a
+dark, low-saturation empty pedestal held ~0.25 s; bright flashes/black frames
+are ignored and re-close requires 0.70 s. Replays 2/4/5/6 and RU/EN show 0 false
+hero opens, with real picks aligned.
+
 **Known limitations.** New arenas and a moving camera (e.g. recording 12-03-03
 with a shifted arena and camera pan between reveal and shuffle) are still not
 supported by the fixed-grid `Session` core; the next big step is unified camera
-registration/auto-calibration. Opening detection can briefly false-trigger when
-the hero stands on an intact crate (replay5).
+registration/auto-calibration. With ≥4 persistent obstacles during the shuffle,
+wave decoding may be blocked (ambiguity is honestly flagged). The 0.95-zoom
+stress clip triggers correctly, but core vision geometry accuracy under zoom is
+not tuned.
 Windows (self-contained exe or source with Python 3.10+); Russian and English UI. Screen pixels only: no game-memory access,
 injection, auto-clicking or automated input. It only **blocks the user's mouse**
 during reveal/shuffle; **F8 releases immediately**, with a 30-second limit and a

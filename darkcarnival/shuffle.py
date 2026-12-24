@@ -20,7 +20,7 @@ import itertools
 
 import numpy as np
 
-from .vision import N_SLOTS, COLS, Grid, Evidence
+from .vision import N_SLOTS, COLS, HEART, Grid, Evidence
 
 S_LEVELS = np.linspace(0.10, 0.42, 8)       # уровни, которые пара обязана пройти
 S_FINE = np.linspace(0.02, 0.50, 25)        # где реально ищем крышки (шаг 0.02)
@@ -35,6 +35,13 @@ W_ACCEPT = 0.36           # минимальный вес пары
 MIN_PAIRS = 2             # волна без обменов не считается
 W_STRONG = 0.55           # пара принимается, даже если слот «не пустел» (закрыл герой)
 W_LONELY = 0.28           # добивание пары из двух одиноких соседей (ниже W_ACCEPT)
+# Волна с неположительным запасом или почти нулевым качеством — обычно
+# артефакт окклюдеров/обрывков (negative margin, q=0): не применяем обмены и
+# режем уверенность затронутых слотов. Валидные слабые волны (margin 0.118,
+# q 0.471 на 30 fps) остаются принятыми.
+WAVE_MIN_MARGIN = 0.0
+WAVE_MIN_QUALITY = 0.10
+TAINT_CONF = 0.35
 
 
 def _neighbours(i, j):
@@ -211,6 +218,13 @@ class BurstDecoder:
             matched.update(completed_pair)
             lonely = []
         pair_conf = self._pair_conf(W, pairs)
+        margin = self._margin(W, pairs)
+        q = (1.0 - min(1.0, len(lonely) / 4.0)) * min(1.0, margin / 0.25)
+        if margin <= WAVE_MIN_MARGIN or q < WAVE_MIN_QUALITY:
+            # Недостоверная волна: обмены не применяем, а уверенность всех
+            # слотов режем — карта перемешивания больше не заслуживает доверия.
+            self.slot_conf[:] = np.minimum(self.slot_conf, TAINT_CONF)
+            return 'void'
         for (i, j), c in zip(pairs, pair_conf):
             if (i, j) == completed_pair and cls is not None and cls[i] == cls[j]:
                 # у добранной пары обмен однотипного лута не меняет метки —
@@ -276,10 +290,13 @@ class BurstDecoder:
                     continue
                 self.slot_conf[k] = min(self.slot_conf[k], 0.35)
                 uncertain.append(k)
+        # Сердце осталось без пары/слота в этой волне: его реальный путь мог
+        # пройти через любой пустовавший слот (и через следующие волны), поэтому
+        # все участники волны получают низкую уверенность.
+        if cls is not None and any(cls[k] == HEART for k in lonely):
+            for k in set(matched) | set(lonely) | {int(x) for x in np.flatnonzero(vac)}:
+                self.slot_conf[k] = min(self.slot_conf[k], TAINT_CONF)
         weights = [float(W[i, j]) for i, j in pairs]
-        # уверенность волны: все пустевшие слоты разобраны + запас по весу
-        margin = self._margin(W, pairs)
-        q = (1.0 - min(1.0, len(lonely) / 4.0)) * min(1.0, margin / 0.25)
         self.bursts.append({
             't0': self._t0, 't1': t,
             'pairs': [(int(i), int(j)) for i, j in pairs],

@@ -215,6 +215,40 @@ class ShuffleTests(unittest.TestCase):
         for k in (15, 18, 21, 22, 23):                        # прочая статика не тронута
             self.assertEqual(float(d.slot_conf[k]), 1.0)
 
+    # --- недостоверные волны (окклюдеры/обрывки): отклонение и taint -------
+    def test_negative_margin_zero_quality_wave_rejected_and_tainted(self):
+        d = _decoder(['other'] * 24)
+        weights = _b4_weights(0.35)
+        weights[(16, 21)] = 0.50      # сильная альтернатива, но ребро не допущено в matching
+        res = _run_burst(d, weights, B4_VACATED)
+        self.assertEqual(res, 'void')
+        self.assertEqual(d.bursts, [])
+        self.assertEqual(d.content, list(range(24)))
+        self.assertTrue(np.all(d.slot_conf <= 0.35 + 1e-9))
+
+    def test_low_quality_wave_below_threshold_rejected(self):
+        # 2 пары с хорошим весом, но 4 одиноких слота -> quality = 0
+        d = _decoder(['other'] * 24)
+        pairs = [(0, 7), (1, 8)]
+        weights = {p: 0.80 for p in pairs}
+        vac = [0, 7, 1, 8, 2, 3, 14, 20]
+        self.assertEqual(_run_burst(d, weights, vac), 'void')
+        self.assertEqual(d.bursts, [])
+        self.assertEqual(d.content, list(range(24)))
+        self.assertTrue(np.all(d.slot_conf <= 0.35 + 1e-9))
+
+    def test_valid_weak_wave_remains_accepted(self):
+        d = _decoder(['other'] * 24)
+        res = _run_burst(d, _b4_weights(0.35), B4_VACATED)
+        self.assertEqual(res, 'end')
+        self.assertEqual(len(d.bursts), 1)
+        b = d.bursts[-1]
+        self.assertAlmostEqual(b['margin'], 0.118, places=6)
+        self.assertAlmostEqual(b['quality'], 0.118 / 0.25, places=6)
+        self.assertEqual(len(b['pairs']), 10)
+        self.assertEqual(d.content[9], 16)
+        self.assertEqual(d.content[16], 9)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -21,19 +21,37 @@ _START_GLYPHS = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(
     'eJyVkDFqAzEQRf9EkGkWbetCaK/gdDIx5Cp7BFVhDYGMceFrjUnhLmeYLl3YKpWxMpu4D5lCQmL+nz8P+LtoOe5ujx5bTEFmMgztoBHGwlIzMqjNE2mC0RxJWFFyRAmS8ES6xgUc9sqoQaKVezwKrBayiErvDOWCFBkv5KYPais6w/ttkOI/qxRQRowl8cwodDjIGCM6t/z0CKi1dHRSEqs7HZp1zEcpCesUcwntEsRe5+iTw/58XCLUyF+kbl03tkTIpNDKWEeekg90DVZ98030GpYIrUkI7eqaQbzPvSvG6noOtlBgMLqElGG/FMxBvEk4SvqhkAv8NmzsRuEM0j7B1562sIydItEH8Iyendm/6xsMEGxE'
 )), dtype=np.uint8))[:28 * 131].reshape(28, 131).astype(np.float32)
 
+# English UI «BEGIN» in the same announcement area (28x90 binary glyphs,
+# extracted from the 1440x810 frame at 27.5 s of 2026-12-22 18-09-29.mp4
+# after the identical ROI resize/white mask). Same packing as _START_GLYPHS.
+_EN_START_GLYPHS = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(
+    'eNqFjzFuw1AIhv8npHqDNUOUXIOhUq7SI2S0FCkm4gC5UAdL3nsGLA9Z3+jByitp56oMDPDBB8DfET95GIeV2m0JVNnkSS36Hu90dy91xwJGRPZAHmSqCs3JFcHM2AN6gpK7dQBzMOZILOHPhKu+HPGwkFW2nNMsUSq4ezIfGI+xTdbcfTLtE9ZU1WDhlOxUD0q3yRhvzPSFOEcZS6oupnvFGR8Raew4T0y4rJRraHzddcUSS73K5CY21NMmbZ6j1GOVht8H8W98A51rYWo='
+)), dtype=np.uint8))[:28 * 90].reshape(28, 90).astype(np.float32)
 
-def start_signal(frame):
-    """Recognise «НАЧАЛИ» without OCR or extra dependencies (16:9 UI scale)."""
+_START_TEMPLATES = (_START_GLYPHS, _EN_START_GLYPHS)
+START_SIGNAL_MIN = 0.68
+
+
+def start_signal_score(frame):
+    """Best template-match score of «НАЧАЛИ» / «BEGIN» in the announcement ROI."""
     h, w = frame.shape[:2]
     roi = frame[int(130 * h / 810):int(195 * h / 810),
                 int(600 * w / 1440):int(845 * w / 1440)]
     if roi.size == 0:
-        return False
+        return 0.0
     roi = cv2.resize(roi, (245, 65), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     mask = ((hsv[:, :, 1] < 85) & (hsv[:, :, 2] > 145)).astype(np.float32)
-    score = cv2.matchTemplate(mask, _START_GLYPHS, cv2.TM_CCOEFF_NORMED)
-    return bool(score.max() > 0.68)
+    best = 0.0
+    for tpl in _START_TEMPLATES:
+        score = cv2.matchTemplate(mask, tpl, cv2.TM_CCOEFF_NORMED)
+        best = max(best, float(score.max()))
+    return best
+
+
+def start_signal(frame):
+    """Recognise «НАЧАЛИ» (RU) or «BEGIN» (EN) without OCR (16:9 UI scale)."""
+    return bool(start_signal_score(frame) > START_SIGNAL_MIN)
 
 # Эталон: запись 1440x810 (16:9), камера мини-игры. Центры крышек 4 угловых ящиков.
 REF_W, REF_H = 1440, 810
@@ -350,7 +368,98 @@ PATCH_W, PATCH_H = 64, 60
 PATCH_SIDE = PATCH_W / 2.6
 GOLD_MAX_W = 0.40       # куча золота не шире/не выше этих долей окна
 GOLD_MAX_H = 0.29
-ANCHOR_TOL = 0.11       # куча золота не дальше этого от места мешка (доли окна)
+# Допуск привязки кучи к месту мешка (доли окна). По вертикали вниз он больше:
+# лут на пьедесталах рисуется ниже центров крышек сетки (и камера/раскладка
+# могут сдвигать его ещё), поэтому жёсткий допуск 0.11 терял край кучи.
+# Вверх/в стороны допуск умеренный, чтобы не ловить жёлтые части героев.
+ANCHOR_TOL_X = 0.20
+ANCHOR_TOL_UP = 0.18
+ANCHOR_TOL_DOWN = 0.26
+ANCHOR_TOL = ANCHOR_TOL_X     # прежнее имя (горизонтальный допуск)
+
+# Геометрия окна в единицах стороны крышки (side): ширина окна 2.6·side,
+# поэтому side = PATCH_W / 2.6 пикселей патча.
+_PATCH_SIDE_PX = PATCH_W / 2.6
+_PATCH_AREA_S2 = _PATCH_SIDE_PX * _PATCH_SIDE_PX
+
+# Сердце — компактное красное пятно (на эталонах 0.39-0.85 side², bbox ≤ 1.8 side).
+# Крупные красные блобы-окклюдеры/эффекты (2.3-4.6 side²) сердцем не считаются.
+HEART_MIN_AREA = 0.15
+HEART_MAX_AREA = 1.4       # потолок суммарной красной площади, side²
+HEART_MAX_CC = 1.3         # потолок крупнейшей красной компоненты, side²
+HEART_MAX_EXTENT = 2.0     # потолок стороны bbox красного пятна, side
+
+# Инородный окклюдер поверх слота: большой однотонный блоб чужого цвета
+# (палитра эффектов: яркие красный/синий/зелёный/жёлтый/пурпурный, белый,
+# серый, тёмно-серый). Пороги — площадь крупнейшей компоненты в side².
+# На чистых кадрах всех эталонных записей максимумы: яркий насыщенный 1.27,
+# белый 0.06, серый 0.38, тёмный нейтральный 0.81 side² — запас ≥ 1.8x.
+OCCLUDED_CONF = 0.3
+FOREIGN_BLOB_CHECKS = (
+    (1.8, 0.4),    # (S >= 80, V >= 80) — яркий насыщенный цвет
+    (0.6, 0.4),    # (S < 60, V >= 150) — белый
+    (0.9, 0.4),    # (S < 65, 60 <= V < 170) — серый
+    (1.5, 0.4),    # (S < 70, V < 100) — тёмный нейтральный (не зелёный фон)
+)
+
+
+def _largest_cc_norm(mask: np.ndarray):
+    """(площадь/side², ширина/side, высота/side, заполненность bbox) крупнейшей 8-CC."""
+    n, _, st, _ = _cc_with_stats(mask.astype(np.uint8))
+    if n <= 1:
+        return 0.0, 0.0, 0.0, 0.0
+    areas = st[1:, cv2.CC_STAT_AREA]
+    i = 1 + int(np.argmax(areas))
+    area_px = float(st[i, cv2.CC_STAT_AREA])
+    w_px = float(st[i, cv2.CC_STAT_WIDTH])
+    h_px = float(st[i, cv2.CC_STAT_HEIGHT])
+    return (area_px / _PATCH_AREA_S2,
+            w_px / _PATCH_SIDE_PX,
+            h_px / _PATCH_SIDE_PX,
+            area_px / max(1.0, w_px * h_px))
+
+
+def _foreign_occluded_hsv(hsv: np.ndarray) -> bool:
+    """Слот закрыт крупным инородным (не лут) однотонным блобом-окклюдером."""
+    s, v = hsv[:, :, 1], hsv[:, :, 2]
+    masks = (
+        (s >= 80) & (v >= 80),
+        (s < 60) & (v >= 150),
+        (s < 65) & (v >= 60) & (v < 170),
+        (s < 70) & (v < 100),
+    )
+    for mask, (thr_area, thr_fill) in zip(masks, FOREIGN_BLOB_CHECKS):
+        area, w, h, fill = _largest_cc_norm(mask)
+        if area >= thr_area and fill >= thr_fill and max(w, h) >= 1.0:
+            return True
+    return False
+
+
+def _foreign_occluded(patch: np.ndarray) -> bool:
+    return _foreign_occluded_hsv(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV))
+
+
+def _heart_blob_valid_hsv(hsv: np.ndarray) -> bool:
+    """Красное пятно слота похоже на компактное сердце, а не на красный окклюдер."""
+    rm = cv2.bitwise_or(cv2.inRange(hsv, _RED_LO1, _RED_HI1),
+                        cv2.inRange(hsv, _RED_LO2, _RED_HI2))
+    total = float(cv2.countNonZero(rm)) / _PATCH_AREA_S2
+    if total < HEART_MIN_AREA or total > HEART_MAX_AREA:
+        return False
+    n, _, st, _ = _cc_with_stats(rm)
+    if n <= 1:
+        return False
+    max_cc = float(st[1:, cv2.CC_STAT_AREA].max()) / _PATCH_AREA_S2
+    if max_cc > HEART_MAX_CC:
+        return False
+    x, y, w, h = cv2.boundingRect(rm)
+    if max(w, h) / _PATCH_SIDE_PX > HEART_MAX_EXTENT:
+        return False
+    return True
+
+
+def _heart_blob_valid(patch: np.ndarray) -> bool:
+    return _heart_blob_valid_hsv(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV))
 
 
 def loot_patches(frame: np.ndarray, grid: Grid) -> np.ndarray:
@@ -378,6 +487,7 @@ def _gold_pair_hsv(hsv, anchor=None):
     """(gold с привязкой к месту, gold без привязки) из одной HSV-картинки.
 
     Один inRange + один CCL на патч; фильтры те же, что в patch_metrics.
+    Куски одной кучи рядом с якорем (трава/UI могут её разрезать) суммируются.
     """
     gm = cv2.inRange(hsv, _GOLD_LO, _GOLD_HI)
     n, _, st, cen = _cc_with_stats(gm)
@@ -394,11 +504,13 @@ def _gold_pair_hsv(hsv, anchor=None):
         ar = float(st[i, cv2.CC_STAT_AREA]) / a
         if ar > gold_free:
             gold_free = ar
-        if anchor is not None and (abs(cen[i][0] / PATCH_W - anchor[0]) > ANCHOR_TOL
-                                   or abs(cen[i][1] / PATCH_H - anchor[1]) > ANCHOR_TOL):
+        if anchor is None:
             continue
-        if ar > gold_anchor:
-            gold_anchor = ar
+        dx = cen[i][0] / PATCH_W - anchor[0]
+        dy = cen[i][1] / PATCH_H - anchor[1]
+        if abs(dx) > ANCHOR_TOL_X or dy < -ANCHOR_TOL_UP or dy > ANCHOR_TOL_DOWN:
+            continue
+        gold_anchor += ar
     return (gold_anchor if anchor is not None else gold_free), gold_free
 
 
@@ -494,7 +606,7 @@ class LootAccumulator:
     """
 
     BIG_MIN = 0.09        # абсолютный минимум для большого мешка (доля side²)
-    HEART_MIN = 0.15
+    HEART_MIN = HEART_MIN_AREA
     SAMPLE_EVERY_S = 1.0 / 6.0
     MAX_SAMPLES = 40
     MIN_SAMPLES = 3
@@ -514,6 +626,10 @@ class LootAccumulator:
         self.full_gold = np.zeros(N_SLOTS)
         self.free_gold = np.zeros(N_SLOTS)    # без привязки к месту (проверка калибровки)
         self.clean = np.zeros(N_SLOTS)
+        # постоянный (по медиане) инородный окклюдер закрывает слот
+        self.foreign = np.zeros(N_SLOTS, bool)
+        # красное пятно слота валидно как сердце (компактное, не гигантский блоб)
+        self.red_ok = np.zeros(N_SLOTS, bool)
         self._fresh = np.zeros(N_SLOTS, bool)
         self._rr = 0
         # версия выборки слота: (поколение, число сэмплов) на момент расчёта
@@ -551,6 +667,9 @@ class LootAccumulator:
         med = _median_u8(stack)
         self.median[k] = med
         full_g, free_g, red, blue = _patch_metrics_full(med, anchor)
+        hsv_med = cv2.cvtColor(med, cv2.COLOR_BGR2HSV)
+        self.foreign[k] = _foreign_occluded_hsv(hsv_med)
+        self.red_ok[k] = _heart_blob_valid_hsv(hsv_med)
         self.full_gold[k] = full_g
         self.free_gold[k] = free_g
         gold = full_g
@@ -588,11 +707,35 @@ class LootAccumulator:
         if full:
             self.finalize()
         g, r, b = self.metrics[:, 0].copy(), self.metrics[:, 1], self.metrics[:, 2]
+        occ = np.asarray(self.foreign, bool)
         # Сетка откалибрована иначе и места мешков «уехали»: золото без привязки
         # к месту есть, а с привязкой — почти нет. Тогда берём без привязки.
         if self.n_big and (g >= self.BIG_MIN).sum() < self.n_big / 2 <= (self.free_gold >= self.BIG_MIN).sum():
             g = self.free_gold.copy()
-        heart = int(np.argmax(r)) if r.max() >= self.HEART_MIN else -1
+        # Кандидаты в сердце — только компактные красные пятна. Огромный красный
+        # блоб-окклюдер (ref2 4.55/2.98, en_120445 2.32 vs настоящее сердце 0.5)
+        # отбрасывается по площади/вытянутости и не крадёт метку HEART.
+        red_ok = (np.asarray(self.red_ok, bool)
+                  & (r >= self.HEART_MIN) & (r <= HEART_MAX_AREA))
+        cands = [k for k in range(N_SLOTS) if red_ok[k]]
+        heart = -1
+        heart_amb = False
+        heart_other = set()
+        heart_missing = False
+        if cands:
+            if len(cands) > 1:
+                # несколько валидных красных пятен: предпочитаем не закрытый
+                # окклюдером и более крупный, но метку не делаем уверенной
+                cands.sort(key=lambda k: (bool(occ[k]), -float(r[k])))
+                heart = cands[0]
+                heart_amb = True
+                heart_other = set(cands[1:])
+            else:
+                heart = cands[0]
+        elif self.n_heart > 0:
+            # сердце не найдено (закрыто не красным блобом и т.п.): OTHER-слоты
+            # не могут быть уверенно «не сердце» — помечаем их низкой уверенностью
+            heart_missing = True
         others = [k for k in range(N_SLOTS) if k != heart]
         thr = self._big_threshold(g[others])
         nsamp = min(1.0, self.frames / 12.0)
@@ -600,14 +743,45 @@ class LootAccumulator:
             vis = 0.5 + 0.5 * self.clean[k]
             if k == heart:
                 labels[k] = HEART
-                second = np.sort(r)[-2] if N_SLOTS > 1 else 0.0
-                conf[k] = float(min(1.0, (r[k] - second) / 0.15)) * vis * nsamp
+                second = max((float(r[j]) for j in cands if j != heart), default=0.0)
+                c = float(min(1.0, max(0.0, (r[k] - second) / 0.15))) * vis * nsamp
+                if heart_amb:
+                    c = min(c, 0.5)
+                if occ[k]:
+                    c = min(c, OCCLUDED_CONF)
+                conf[k] = float(c)
                 continue
             labels[k] = BIG if g[k] >= thr else OTHER
             ratio = abs(np.log(max(g[k], 1e-3) / thr)) / np.log(1.5)
             # медиана за весь показ говорит другое — слот долго был закрыт
             agree = 1.0 if (self.full_gold[k] >= thr) == (g[k] >= thr) else 0.55
-            conf[k] = float(min(1.0, ratio)) * vis * nsamp * agree
+            c = float(min(1.0, ratio)) * vis * nsamp * agree
+            if occ[k]:
+                # слот стабильно закрыт инородным блобом: «нет золота» здесь
+                # не доказательство «не мешок» — уверенность режется
+                c = min(c, OCCLUDED_CONF)
+            if heart_amb and k in heart_other:
+                c = min(c, 0.35)
+            if heart_missing and labels[k] != BIG:
+                c = min(c, 0.35)
+            conf[k] = float(c)
+        # Приоритет количества (12 больших мешков): если видимых BIG меньше
+        # ожидаемого и закрытые слоты не объясняют всю нехватку, слабейшие
+        # открытые OTHER-слоты помечаем низкой уверенностью.
+        if self.n_big:
+            visible_big = sum(1 for k in range(N_SLOTS)
+                              if labels[k] == BIG and not occ[k])
+            deficit = self.n_big - visible_big
+            if deficit > 0:
+                explained = sum(1 for k in range(N_SLOTS)
+                                if occ[k] and labels[k] != BIG)
+                remain = deficit - explained
+                if remain > 0:
+                    pool = [k for k in range(N_SLOTS)
+                            if not occ[k] and labels[k] != BIG and k != heart]
+                    pool.sort(key=lambda k: (conf[k], float(g[k])))
+                    for k in pool[:remain]:
+                        conf[k] = min(conf[k], 0.35)
         known = sum(1 for v in labels if v != UNKNOWN)
         return labels, known / N_SLOTS, conf
 

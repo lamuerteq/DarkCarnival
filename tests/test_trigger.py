@@ -33,6 +33,44 @@ def frame(panel=True, timer='timer_digits', size=None):
     return f
 
 
+def zoomed(f, zoom, anchor='roi'):
+    """Масштаб HUD/цифровой зум: контент ROI 280x220 вокруг центра ROI (anchor='roi')
+    или вокруг центра кадра (anchor='frame', как цифровой зум в tools/augment.py)."""
+    if zoom == 1.0:
+        return f
+    cx, cy = (140.0, 150.0) if anchor == 'roi' else (720.0, 405.0)
+    m = np.float32([[zoom, 0, cx * (1 - zoom)], [0, zoom, cy * (1 - zoom)]])
+    fill = tuple(int(v) for v in np.clip(np.rint(f.reshape(-1, 3).mean(0)), 0, 255))
+    return cv2.warpAffine(
+        f, m, (f.shape[1], f.shape[0]),
+        flags=cv2.INTER_LINEAR if zoom > 1 else cv2.INTER_AREA,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=fill)
+
+
+def noisy_720p_frame(panel_name, timer='timer_digits'):
+    """Как стресс-клип demos/augmented/ref2_noisy_720p.mp4: zoom 0.95 вокруг центра
+    кадра, шум σ6, яркость −18 и уменьшение 1440x810 → 1280x720."""
+    base = frame(panel_name, timer)
+    h, w = base.shape[:2]
+    zoom = 0.95
+    nw, nh = int(round(w * zoom)), int(round(h * zoom))
+    resized = cv2.resize(base, (nw, nh), interpolation=cv2.INTER_AREA)
+    fill = np.rint(base.reshape(-1, 3).mean(0)).astype(np.uint8)
+    canvas = np.empty_like(base)
+    canvas[:] = fill
+    dx0, dy0 = (w - nw) // 2, (h - nh) // 2
+    canvas[dy0:dy0 + nh, dx0:dx0 + nw] = resized
+    rng = np.random.default_rng(303)
+    noisy = (canvas.astype(np.float32)
+             + rng.standard_normal(canvas.shape, dtype=np.float32) * np.float32(6.0) - 18.0)
+    noisy = np.clip(np.rint(noisy), 0, 255).astype(np.uint8)
+    return cv2.resize(noisy, (1280, 720), interpolation=cv2.INTER_AREA)
+
+
+_ZOOM_FACTORS = (0.92, 0.95, 0.97, 1.05, 1.08, 1.10)
+_ZOOM_ACCEPT = (0.90,) + _ZOOM_FACTORS
+
+
 # Заголовок «ИГРА В ЯЩИКИ» в ROI 280x220 (кадр 1440x810): эталон 115x24 в точке (55, 58);
 # слово «ЯЩИКИ» начинается с колонки 56 эталона.
 _TITLE_X, _TITLE_Y = 55, 58
@@ -168,6 +206,78 @@ class PixelTests(unittest.TestCase):
             f = frame('panel_other.jpg', size=size)
             self.assertFalse(trigger.panel_visible(f), size)
             self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN, size)
+
+    def test_scaled_panel_titles_accepted_ru_and_en(self):
+        # масштаб HUD/цифровой зум ±10%: заголовок остаётся узнаваемым на 0.90..1.10
+        for name in ('panel_tl.jpg', 'panel_en.jpg'):
+            base = frame(name)
+            for z in _ZOOM_ACCEPT:
+                with self.subTest(panel=name, zoom=z):
+                    f = zoomed(base, z)
+                    self.assertTrue(trigger.panel_visible(f))
+                    self.assertGreaterEqual(trigger.panel_score(f), trigger.PANEL_MIN)
+            # вокруг центра кадра (как в augment.py) — пока заголовок целиком в кадре
+            for z in (0.90, 0.92, 0.95, 0.97, 1.0, 1.05):
+                with self.subTest(panel=name, zoom=z, anchor='frame'):
+                    f = zoomed(base, z, anchor='frame')
+                    self.assertTrue(trigger.panel_visible(f))
+                    self.assertGreaterEqual(trigger.panel_score(f), trigger.PANEL_MIN)
+
+    def test_wrong_panels_rejected_at_scaled_titles(self):
+        # чужие/префиксные заголовки отклоняются и при масштабе 0.92..1.10
+        wrong = [
+            ('ru_no_word', panel_without_title_word()),
+            ('ru_wrong_word', panel_wrong_word()),
+            ('en_no_word', panel_en_without_word()),
+            ('en_wrong_word', panel_en_wrong_word()),
+            ('en_wrong_first', panel_en_wrong_first_word()),
+            ('other', _img('panel_other.jpg')),
+        ]
+        for name, panel in wrong:
+            base = frame(panel)
+            for z in _ZOOM_FACTORS:
+                with self.subTest(panel=name, zoom=z):
+                    f = zoomed(base, z)
+                    self.assertFalse(trigger.panel_visible(f))
+                    self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN)
+
+    def test_noisy_720p_zoomed_panel_detected(self):
+        # регрессия demos/augmented/ref2_noisy_720p.mp4: zoom 0.95 + шум 6 +
+        # яркость −18 + 720p не должны ронять оценку панели ниже порога
+        for name in ('panel_tl.jpg', 'panel_en.jpg'):
+            f = noisy_720p_frame(name)
+            self.assertGreaterEqual(trigger.panel_score(f), trigger.PANEL_MIN, name)
+            self.assertTrue(trigger.panel_visible(f), name)
+            # табличка TITLE тоже сдвинута вниз зумом — должна распознаваться
+            ft = noisy_720p_frame(name, 'timer_title')
+            self.assertEqual(trigger.timer_state(ft), TITLE, name)
+
+    def test_noisy_720p_stress_clip_panel_visible_if_present(self):
+        path = os.path.normpath(os.path.join(FIX, '..', '..', 'demos', 'augmented',
+                                             'ref2_noisy_720p.mp4'))
+        if not os.path.exists(path):
+            self.skipTest('нет demos/augmented/ref2_noisy_720p.mp4')
+        cap = cv2.VideoCapture(path)
+        try:
+            ok, f = cap.read()
+            self.assertTrue(ok)
+            self.assertGreaterEqual(trigger.panel_score(f), trigger.PANEL_MIN)
+            self.assertTrue(trigger.panel_visible(f))
+            # На 6.2 с табличка «САЙДШОУ» (зум 0.95 сдвинул её вниз): TITLE и старт.
+            fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(6.2 * fps)))
+            ok, title = cap.read()
+        finally:
+            cap.release()
+        if not ok:
+            self.skipTest('не удалось перемотать ref2_noisy_720p.mp4 на 6.2 с')
+        self.assertTrue(trigger.panel_visible(title))
+        self.assertEqual(trigger.timer_state(title), TITLE)
+        g = GameTrigger()
+        self.assertIsNone(g.update(title, 0.0))
+        self.assertEqual(g.update(title, 0.5), 'armed')
+        self.assertEqual(g.update(title, 0.56), 'start')
+        self.assertEqual(g.stage, trigger.GAME)
 
     def test_english_timer_states(self):
         # «Escape!» — узкое END (ширина как у цифр), отличается числом групп знаков
@@ -410,6 +520,19 @@ class TriggerTests(unittest.TestCase):
         _, ev2 = run([(1.0, frame('panel_en.jpg', 'timer_title'))], g=g, start=4.0)
         self.assertEqual([e for _, e in ev2], ['start'])
         self.assertEqual(g.stage, trigger.GAME)
+
+    def test_scaled_panel_arms_and_starts(self):
+        # та же цепочка IDLE → ARMED → GAME при масштабе панели 0.95 (RU) и 1.10 (EN)
+        for name, timer_prefix, z in (('panel_tl.jpg', '', 0.95),
+                                      ('panel_en.jpg', '_en', 1.10)):
+            digits = zoomed(frame(name, 'timer_digits' + timer_prefix), z)
+            title = zoomed(frame(name, 'timer_title'), z)
+            digits[0:44, 656:784] = _img('timer_digits' + timer_prefix + '.png')
+            title[0:44, 656:784] = _img('timer_title.png')
+            with self.subTest(panel=name, zoom=z):
+                g, ev = run([(1.5, digits), (1.0, title)])
+                self.assertEqual([e for _, e in ev], ['armed', 'start'])
+                self.assertEqual(g.stage, trigger.GAME)
 
 
 if __name__ == '__main__':

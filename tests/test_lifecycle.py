@@ -383,7 +383,7 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(s, '_update_openings') as openings:
             s._update_field(None, occ)
         decode.assert_not_called()
-        openings.assert_called_once_with(occ)
+        openings.assert_called_once_with(occ, None)
         self.assertEqual(s.labels, labels)
         self.assertEqual(s.decoder.content, content)
 

@@ -26,6 +26,8 @@ from .trigger import DIGITS, TITLE
 
 import cv2
 
+_REAL_EVIDENCE = Evidence
+
 IDLE, REVEAL, DROP, SHUFFLE, SETTLED, OPENING = 'idle', 'reveal', 'drop', 'shuffle', 'settled', 'opening'
 
 PHASE_RU = {
@@ -46,9 +48,34 @@ CRATES_FEW = 4            # «ящиков нет»
 CRATES_DROP = 12          # столько ящиков — значит упали
 DROP_SETTLE_S = 0.30      # все стоят столько — начинаем следить за волнами
 DROP_ABORT_S = 1.0        # ящики пропали во время падения — отмена
-OPEN_TAU_S = 0.35         # сглаживание «слот пуст»
+OPEN_TAU_S = 0.35         # сглаживание «слот пуст» (старая оценка, без Evidence)
 OPEN_ON = 0.85            # сглаженная пустота выше — ящик открыт (≈0.7 с пустоты)
 OPEN_OFF = 0.10           # ниже — «открытый» снова стоит (его закрывал герой)
+# Открытие по Evidence: мало занятости + мало «крышки» в центре/кольце, а
+# цветной герой перед целым ящиком не копит пустоту.
+OPEN_HOLD_S = 0.25        # столько держится подтверждённая пустота — ящик открыт
+OPEN_CLOSE_S = 0.70       # столько открытый слот снова «стоит» — это был герой
+OPEN_BACK_OCC = 0.46      # занятость/доля крышки снова высокие — слот закрыт
+OPEN_BACK_L55 = 0.42
+OPEN_DEEP_OCC = 0.165     # центр пуст: занятость, крышка 0.55 и 0.85
+OPEN_DEEP_L55 = 0.17
+OPEN_DEEP_L85 = 0.17
+OPEN_REL_OCC = 0.25       # центр пуст, но по краю обломки/герой (l85 > 0.17)
+OPEN_REL_L55 = 0.21
+OPEN_REL_L85 = 0.18
+OPEN_REL_SAT = 0.33       # ...и в центре тёмная малокрасочная поверхность
+OPEN_REL_DARK = 0.35
+OPEN_HERO_OCC = 0.30      # цветной герой в центре слота — пустоту не копим
+OPEN_HERO_SAT = 0.36
+OPEN_HERO_DARK = 0.42
+OPEN_HERO_SAT2 = 0.42
+OPEN_HERO_DARK2 = 0.20
+OPEN_FLASH_SLOTS = 1      # столько «белых крышек»/чёрных слотов — кадр вспышки/затемнения
+OPEN_FLASH_OCC = 0.88
+OPEN_FLASH_L55 = 0.82
+OPEN_BLACK_OCC = 0.04
+OPEN_BLACK_L55 = 0.05
+OPEN_BLACK_MV = 12.0
 GAME_OVER_S = 1.5         # ящиков ≤ 2 столько — игра закончилась
 NO_REVEAL_S = 15.0        # старт по таймеру, но лута нет столько — ложный старт
 CAMERA_STILL_PX = 1.2     # сдвиг камеры между кадрами меньше — камера стоит
@@ -111,6 +138,10 @@ class Session:
         self._acc = None
         self._since = {}
         self._empty_ema = np.zeros(N_SLOTS)
+        self._open_armed = np.zeros(N_SLOTS, dtype=bool)
+        self._open_conf = np.zeros(N_SLOTS)
+        self._open_close_for = np.zeros(N_SLOTS)
+        self._open_crops = None
         self._last_t = None
         self.crates = 0
         self.loot_seen = 0
@@ -298,7 +329,7 @@ class Session:
                         self._update_field(he, ho)
                     self.t = float(t)
                     return self.result()
-            self._update_openings(occ)
+            self._update_openings(occ, evid)
             return self.result()
         ph = self.phase
 
@@ -405,6 +436,9 @@ class Session:
         self.opened = set()
         self.decoder.reset(labels)
         self._empty_ema[:] = 0.0
+        self._open_armed[:] = False
+        self._open_conf[:] = 0.0
+        self._open_close_for[:] = 0.0
         nb = sum(1 for v in labels if v == BIG)
         nh = sum(1 for v in labels if v == HEART)
         self._say(f'новая игра: мешков 500 = {nb}, сердец = {nh}, '
@@ -439,35 +473,135 @@ class Session:
         elif ev == 'abort':
             self._say('ящики пропадают без обменов — это не волна')
 
-        self._update_openings(occ)
+        self._update_openings(occ, evid)
 
-    def _update_openings(self, occ):
+    # ------------------------------------------------------------------
+    def _open_crop_slices(self):
+        """Окна 0.55 и 0.85 от центра слота в координатах HSV-ROI (кэш)."""
+        if self._open_crops is not None:
+            return self._open_crops
+        g = self.grid
+        x0r, y0r, x1r, y1r = (int(v) for v in g.roi)
+        W, H = x1r - x0r, y1r - y0r
+        crops = []
+        for k in range(N_SLOTS):
+            x, y = g.slots[k]
+            sd = float(g.side[k])
+
+            def sl(rf):
+                r = int(round(rf * sd))
+                xa = min(max(int(round(x - r)) - x0r, 0), W - 1)
+                xb = min(max(int(round(x + r)) - x0r + 1, xa + 1), W)
+                ya = min(max(int(round(y - r)) - y0r, 0), H - 1)
+                yb = min(max(int(round(y + r)) - y0r + 1, ya + 1), H)
+                return (slice(ya, yb), slice(xa, xb))
+
+            crops.append((sl(0.55), sl(0.85)))
+        self._open_crops = crops
+        return crops
+
+    def _open_features(self, evid):
+        """HSV-признаки слотов (как в probes): крышка 0.55/0.85, цвет и темнота 0.55."""
+        hsv = evid.hsv
+        l55 = np.empty(N_SLOTS)
+        l85 = np.empty(N_SLOTS)
+        s55 = np.empty(N_SLOTS)
+        d55 = np.empty(N_SLOTS)
+        mv55 = np.empty(N_SLOTS)
+        for k, ((ys, xs), (ys2, xs2)) in enumerate(self._open_crop_slices()):
+            c = hsv[ys, xs]
+            s = c[:, :, 1]
+            v = c[:, :, 2]
+            l55[k] = ((s < 100) & (v > 45) & (v < 170)).mean()
+            s55[k] = ((s >= 110) & (v >= 70)).mean()
+            d55[k] = (v <= 55).mean()
+            mv55[k] = v.mean()
+            c2 = hsv[ys2, xs2]
+            s2 = c2[:, :, 1]
+            v2 = c2[:, :, 2]
+            l85[k] = ((s2 < 100) & (v2 > 45) & (v2 < 170)).mean()
+        return l55, l85, s55, d55, mv55
+
+    def _update_openings(self, occ, evid=None):
         dec = self.decoder
         # открытые ящики (только после «готово»: до команды «НАЧАЛИ» открывать нельзя).
-        # Пустоту сглаживаем (обломки ящика и герои мигают), открыт = пуст устойчиво.
+        # Сначала копим «пусто» по признакам кадра (тёмный/малокрасочный пьедестал,
+        # мало крышки), цветной герой перед целым ящиком пустоту не копит; открыт =
+        # подтверждённая пустота держится OPEN_HOLD_S. Без Evidence (тесты/прямой
+        # вызов) — прежняя оценка по одной занятости.
         dt = min(0.5, max(0.0, self.t - self._last_t)) if self._last_t is not None else 0.0
         self._last_t = self.t
         # во время волны (даже после «готово») слоты пустеют из-за обменов — это не открытия
         if (self.phase == OPENING
                 or (self.phase == SETTLED and (not dec.in_burst or self._answer_frozen()))):
-            a = 1.0 - np.exp(-dt / OPEN_TAU_S)
-            self._empty_ema += a * ((occ < EMPTY_OCC).astype(float) - self._empty_ema)
-            for k in range(N_SLOTS):
-                e = self._empty_ema[k]
-                if k not in self.opened and e >= OPEN_ON:
-                    self.opened.add(k)
-                    dec.excluded[k] = True
-                    self._say(f'открыт ящик #{k} ({vision.LOOT_RU[self.labels[k]]})')
-                    if self.phase == SETTLED:
-                        self._set_phase(OPENING)
-                        self._selection_started = True
-                        self._history.clear()
-                elif k in self.opened and e <= OPEN_OFF:
-                    self.opened.discard(k)
-                    dec.excluded[k] = False
-                    self._say(f'#{k} снова закрыт — это был герой')
+            if isinstance(evid, _REAL_EVIDENCE):
+                l55, l85, s55, d55, mv55 = self._open_features(evid)
+                # вспышка/затемнение: слоты выглядят «белыми крышками» или чёрными —
+                # это не доказательство открытия (dt уже поглощён, состояние не копим)
+                sf_cnt = int(((occ > OPEN_FLASH_OCC) & (l55 > OPEN_FLASH_L55)).sum())
+                pb_cnt = int(((occ < OPEN_BLACK_OCC) & (l55 < OPEN_BLACK_L55)
+                              & (mv55 < OPEN_BLACK_MV)).sum())
+                if sf_cnt >= OPEN_FLASH_SLOTS or pb_cnt >= OPEN_FLASH_SLOTS:
+                    return
+                closed = (occ >= OPEN_BACK_OCC) | (l55 >= OPEN_BACK_L55)
+                deep = (((occ < OPEN_DEEP_OCC) & (l55 < OPEN_DEEP_L55) & (l85 < OPEN_DEEP_L85))
+                        | ((occ < OPEN_REL_OCC) & (l55 < OPEN_REL_L55) & (l85 > OPEN_REL_L85)
+                           & (s55 < OPEN_REL_SAT) & (d55 >= OPEN_REL_DARK)))
+                hero = (((occ < OPEN_HERO_OCC) & (s55 >= OPEN_HERO_SAT) & (d55 < OPEN_HERO_DARK))
+                        | ((s55 >= OPEN_HERO_SAT2) & (d55 < OPEN_HERO_DARK2)))
+                self._open_armed[closed] = False
+                self._open_conf[closed] = 0.0
+                self._open_armed |= deep
+                for k in range(N_SLOTS):
+                    if k in self.opened:
+                        if not closed[k]:
+                            self._open_close_for[k] = 0.0
+                            continue
+                        self._open_close_for[k] += dt
+                        if self._open_close_for[k] >= OPEN_CLOSE_S:
+                            self.opened.discard(k)
+                            dec.excluded[k] = False
+                            self._open_close_for[k] = 0.0
+                            self._say(f'#{k} снова закрыт — это был герой')
+                        continue
+                    self._open_close_for[k] = 0.0
+                    if closed[k] or not self._open_armed[k]:
+                        continue
+                    if hero[k]:
+                        self._open_conf[k] = max(0.0, self._open_conf[k] - dt * 0.5)
+                        continue
+                    self._open_conf[k] += dt
+                    if self._open_conf[k] >= OPEN_HOLD_S:
+                        self.opened.add(k)
+                        dec.excluded[k] = True
+                        self._open_conf[k] = 0.0
+                        self._say(f'открыт ящик #{k} ({vision.LOOT_RU[self.labels[k]]})')
+                        if self.phase == SETTLED:
+                            self._set_phase(OPENING)
+                            self._selection_started = True
+                            self._history.clear()
+            else:
+                a = 1.0 - np.exp(-dt / OPEN_TAU_S)
+                self._empty_ema += a * ((occ < EMPTY_OCC).astype(float) - self._empty_ema)
+                for k in range(N_SLOTS):
+                    e = self._empty_ema[k]
+                    if k not in self.opened and e >= OPEN_ON:
+                        self.opened.add(k)
+                        dec.excluded[k] = True
+                        self._say(f'открыт ящик #{k} ({vision.LOOT_RU[self.labels[k]]})')
+                        if self.phase == SETTLED:
+                            self._set_phase(OPENING)
+                            self._selection_started = True
+                            self._history.clear()
+                    elif k in self.opened and e <= OPEN_OFF:
+                        self.opened.discard(k)
+                        dec.excluded[k] = False
+                        self._say(f'#{k} снова закрыт — это был герой')
         else:
             self._empty_ema[:] = 0.0
+            self._open_armed[:] = False
+            self._open_conf[:] = 0.0
+            self._open_close_for[:] = 0.0
         if self.phase in (OPENING, SETTLED) and self._unlocked_at is not None:
             # A sustained empty field or practically all crates opened. A short
             # disappearance during a shuffle cannot satisfy either condition.

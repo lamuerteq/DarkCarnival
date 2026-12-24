@@ -10,7 +10,7 @@ from darkcarnival import config, trigger
 from darkcarnival.session import IDLE as PH_IDLE, SETTLED as PH_SETTLED, SHUFFLE as PH_SHUFFLE
 from darkcarnival.trigger import ARMED, DIGITS, END, GAME, IDLE, TITLE
 from darkcarnival.vision import Grid
-from darkcarnival.watcher import END_HOLD_S, Watcher
+from darkcarnival.watcher import END_HOLD_S, RETRY_COOLDOWN_S, Watcher
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 DT = 0.05
@@ -68,6 +68,21 @@ def start_mock(w, t=0.0, f=None):
 
 
 class WatcherGateTests(unittest.TestCase):
+    def test_wants_fps_by_stage(self):
+        w = make_watcher()
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.wants_fps(), 4)
+        self.assertEqual(w.wants_fps(30), 4)
+        w.stage = ARMED
+        self.assertEqual(w.wants_fps(), 60)        # до 60 к/с: ловим короткий TITLE
+        self.assertEqual(w.wants_fps(60), 60)
+        self.assertEqual(w.wants_fps(30), 30)
+        self.assertEqual(w.wants_fps(120), 60)     # выше 60 в ARMED не нужно
+        w.stage = GAME
+        self.assertEqual(w.wants_fps(), 60)
+        self.assertEqual(w.wants_fps(42), 42)
+        self.assertEqual(w.wants_fps(120), 120)
+
     def test_idle_never_starts_by_loot_or_calls_session_update(self):
         w = make_watcher(lock_mouse=True)
         self.assertEqual(w.stage, IDLE)
@@ -90,7 +105,7 @@ class WatcherGateTests(unittest.TestCase):
             t, _ = drive(w, f, 0.0, 2.0, dt=DT)
             self.assertEqual(w.stage, ARMED)
             self.assertEqual(w.trigger.stage, ARMED)
-            self.assertEqual(w.wants_fps(), 15)
+            self.assertEqual(w.wants_fps(), 60)
             t, _ = drive(w, f, t, 1.5, dt=DT)
             self.assertEqual(w.stage, ARMED)
             su.assert_not_called()
@@ -246,9 +261,10 @@ class WatcherGateTests(unittest.TestCase):
         end_f = frame(True, 'timer_end')
         self.assertEqual(trigger.timer_state(end_f), END)
         with patch.object(w.session, 'update', wraps=w.session.update) as su:
-            t, _ = drive(w, end_f, 0.0, 0.3, dt=DT)
+            t, _ = drive(w, end_f, 0.0, 0.2, dt=DT)     # < PANEL_EVERY_S: ещё IDLE
             self.assertEqual(w.stage, IDLE)
-            t, _ = drive(w, end_f, t, 1.2, dt=DT)
+            t, _ = drive(w, end_f, t, 1.2, dt=DT)       # панель подтверждена → ARMED
+            self.assertEqual(w.stage, ARMED)
         self.assertNotEqual(w.stage, GAME)
         self.assertFalse(w.mouse_locked)
         su.assert_not_called()
@@ -272,6 +288,120 @@ class WatcherGateTests(unittest.TestCase):
             su2.assert_called()
         self.assertEqual(len([txt for _, txt in w2.log if 'СТАРТ' in txt]), 1)
 
+    # --- анти-перезапуск после ложного старта ---------------------------
+    def _abort_current(self, w):
+        """Сымитировать ложный старт (Session.aborted) и обработать его Watcher'ом."""
+        old = w.session
+        old.aborted = True
+        self.assertTrue(w._after_session())
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.trigger.stage, IDLE)
+        self.assertTrue(w.trigger._need_fresh)
+        self.assertIsNot(w.session, old)
+        return old
+
+    def test_false_start_abort_no_restart_on_lingering_panel_title(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self.assertEqual(w.stage, GAME)
+        self._abort_current(w)
+        abort_t = w.t
+        starts_before = len([x for _, x in w.log if 'СТАРТ' in x])
+        self.assertEqual(starts_before, 1)
+        self.assertTrue(any('ложный старт' in x for _, x in w.log))
+        self.assertTrue(any('пауза' in x and 'смены таблички' in x for _, x in w.log))
+        # Панель и TITLE остались на экране: в течение cooldown рестарта нет.
+        t, res = drive(w, frame(True, 'timer_title'), t, RETRY_COOLDOWN_S - 0.5, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        self.assertNotEqual(res.stage, GAME)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), starts_before)
+        # Cooldown истёк, но табличка так и не сменилась и панель не пропадала:
+        # тот же залипший TITLE по-прежнему не запускает игру.
+        t, res = drive(w, frame(True, 'timer_title'), t, 8.0, dt=DT)
+        self.assertGreaterEqual(t, abort_t + RETRY_COOLDOWN_S)
+        self.assertEqual(w.stage, ARMED)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), starts_before)
+
+    def test_after_abort_fresh_timer_state_then_title_starts(self):
+        for timer in ('timer_digits', None):        # DIGITS и OTHER
+            with self.subTest(timer=timer):
+                w = make_watcher(after_game='wait', lock_mouse=True)
+                t, _ = start_real(w)
+                self._abort_current(w)
+                # Cooldown пережит на залипшем TITLE — старта нет.
+                t, _ = drive(w, frame(True, 'timer_title'), t,
+                             RETRY_COOLDOWN_S + 1.0, dt=DT)
+                self.assertEqual(w.stage, ARMED)
+                # Табличка сменилась (DIGITS/OTHER) при видимой панели — fresh.
+                t, _ = drive(w, frame(True, timer), t, 0.3, dt=DT)
+                self.assertEqual(w.stage, ARMED)
+                self.assertFalse(w.trigger._need_fresh)
+                # Следующий TITLE (панель видна) запускает игру.
+                starts_before = len([x for _, x in w.log if 'СТАРТ' in x])
+                t, res = drive(w, frame(True, 'timer_title'), t, 0.6, dt=DT)
+                self.assertEqual(w.stage, GAME)
+                self.assertEqual(res.stage, GAME)
+                self.assertTrue(w.session.mouse_locked)
+                self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]),
+                                 starts_before + 1)
+
+    def test_after_abort_fresh_state_does_not_bypass_cooldown(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self._abort_current(w)
+        abort_t = w.t
+        # Сразу после abort табличка DIGITS (fresh снят), затем TITLE — но
+        # cooldown ещё идёт: старт не раньше abort_t + RETRY_COOLDOWN_S.
+        t, _ = drive(w, frame(True, 'timer_digits'), t, 0.4, dt=DT)
+        self.assertFalse(w.trigger._need_fresh)
+        t, _ = drive(w, frame(True, 'timer_title'), t, RETRY_COOLDOWN_S - 1.0, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), 1)
+        # TITLE всё ещё висит; после истечения cooldown старт срабатывает.
+        t, res = drive(w, frame(True, 'timer_title'), t, 1.5, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        start_t = [lt for lt, txt in w.log if 'СТАРТ' in txt][-1]
+        self.assertGreaterEqual(start_t, abort_t + RETRY_COOLDOWN_S - 1e-6)
+
+    def test_after_abort_panel_disappears_then_title_starts(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        self._abort_current(w)
+        t, _ = drive(w, frame(True, 'timer_title'), t,
+                     RETRY_COOLDOWN_S + 1.0, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), 1)
+        # Панель пропала на 0.5 с (меньше PANEL_GONE_S) и вернулась с TITLE:
+        # пропажа панели — свежее состояние, старт срабатывает.
+        t, _ = drive(w, frame(False, 'timer_title'), t, 0.5, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        self.assertFalse(w.trigger._need_fresh)
+        t, res = drive(w, frame(True, 'timer_title'), t, 0.6, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        self.assertTrue(w.session.mouse_locked)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), 2)
+
+    def test_wait_mode_end_next_game_starts_promptly_without_cooldown(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, _ = drive(w, frame(False, None), t + 0.3, END_HOLD_DRIVE)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.games, 1)
+        t0 = t
+        # Следующая мини-игра сразу с TITLE (без DIGITS): после нормального END
+        # никакого cooldown/требования свежести быть не должно.
+        t, res = drive(w, frame(True, 'timer_title'), t, 0.7, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res.stage, GAME)
+        start_t = [lt for lt, txt in w.log if 'СТАРТ' in txt][-1]
+        self.assertLess(start_t - t0, 0.7)
+        self.assertEqual(len([x for _, x in w.log if 'СТАРТ' in x]), 2)
+
     def test_panel_gone_abort_is_kept_as_secondary_safety(self):
         w = make_watcher(after_game='wait', lock_mouse=True)
         start_mock(w, t=0.0)
@@ -291,6 +421,25 @@ class WatcherGateTests(unittest.TestCase):
         self.assertFalse(old.mouse_locked)
         self.assertIsNot(w.session, old)
         self.assertTrue(any('ложный старт' in txt for _, txt in w.log))
+        # После abort — cooldown и требование свежего состояния.
+        abort_t = w.trigger._cooldown_until - RETRY_COOLDOWN_S
+        self.assertTrue(w.trigger._need_fresh)
+        # Панели нет → IDLE-проверка снимает fresh; панель вернулась с TITLE,
+        # но cooldown ещё идёт — старта нет.
+        before_starts = len([txt for _, txt in w.log if 'СТАРТ' in txt])
+        t, _ = drive(w, frame(False, None), t, 0.5, dt=DT)
+        self.assertEqual(w.stage, IDLE)
+        self.assertFalse(w.trigger._need_fresh)
+        t, _ = drive(w, frame(True, 'timer_title'), t, 2.0, dt=DT)
+        self.assertEqual(w.stage, ARMED)
+        self.assertEqual(len([txt for _, txt in w.log if 'СТАРТ' in txt]), before_starts)
+        # После окончания cooldown (TITLE всё ещё висит) старт срабатывает.
+        t, res = drive(w, frame(True, 'timer_title'), t, RETRY_COOLDOWN_S, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        start_t = [lt for lt, txt in w.log if 'СТАРТ' in txt][-1]
+        self.assertGreaterEqual(start_t, abort_t + RETRY_COOLDOWN_S - 1e-6)
+        self.assertTrue(any('пауза' in txt and 'смены таблички' in txt
+                            for _, txt in w.log))
 
     def test_end_banner_at_abort_boundary_wins_without_false_start(self):
         # Ровно на 15-й секунде без лута Session готов отметить ложный старт.

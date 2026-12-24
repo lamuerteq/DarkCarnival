@@ -1,11 +1,11 @@
 """Фоновый режим: один объект на всё время работы программы.
 
-    IDLE  — раз в 0.5 с ищем боковую панель «ИГРА В ЯЩИКИ» (почти без нагрузки).
-    ARMED — панель видна: табличку таймера смотрим 10 раз/с. Цифры обратного
-            отсчёта сменились надписью «САЙДШОУ N» → СТАРТ: блокируем мышь,
-            дальше полный разбор каждого кадра (Session).
-            Старт — только по этой цепочке (GameTrigger); запасного старта
-            по показу лута нет.
+    IDLE  — раз в 0.25 с ищем боковую панель «ИГРА В ЯЩИКИ» (4 к/с, почти без нагрузки).
+    ARMED — панель видна: захват до 60 к/с (min(game_fps, 60)), табличку таймера
+            смотрим на каждом кадре. Цифры обратного отсчёта сменились надписью
+            «САЙДШОУ N» → СТАРТ: блокируем мышь, дальше полный разбор каждого
+            кадра (Session). Старт — только по этой цепочке (GameTrigger);
+            запасного старта по показу лута нет.
     GAME  — Session: показ лута → падение → 7 волн → авто-пауза → открытия.
             Таймер «надпись → цифры» = начался выбор (резерв разблокировки).
             Надпись «Спасайтесь!» на табличке (удерживается END_HOLD_S подряд)
@@ -13,6 +13,9 @@
             (в режиме 'wait').
             Игра закончилась → after_game: 'wait' — снова IDLE (программа ждёт
             следующую мини-игру), 'exit'/'menu' — Result.finished.
+            Ложный старт (Session.aborted) → IDLE, но с паузой RETRY_COOLDOWN_S
+            и требованием «свежего» состояния (смены таблички или пропажи
+            панели), чтобы не перезапускаться на том же залипшем TITLE.
 
 Тот же объект работает и на записи (analyzer, проверка на видео).
 Параметр background оставлен для совместимости: старт всегда идёт через
@@ -21,7 +24,8 @@ GameTrigger (IDLE → ARMED → GAME), даже если передали backgr
 from __future__ import annotations
 
 from .session import Session, IDLE as PH_IDLE
-from .trigger import GameTrigger, IDLE, ARMED, GAME, STAGE_RU, timer_state, panel_visible, END
+from .trigger import (GameTrigger, IDLE, ARMED, GAME, STAGE_RU, timer_state,
+                      panel_visible, END, RETRY_COOLDOWN_S)
 
 GAME_TIMER_EVERY_S = 0.2
 GAME_PANEL_EVERY_S = 1.0
@@ -70,7 +74,9 @@ class Watcher:
         if self.stage == IDLE:
             return 4
         if self.stage == ARMED:
-            return 15
+            # До 60 к/с: короткий TITLE (2 кадра при 60 к/с = 33 мс) должен
+            # попасть в захват; выше 60 в ARMED смысла нет (дорогой захват).
+            return min(int(game_fps), 60)
         return game_fps
 
     # ------------------------------------------------------------------
@@ -163,9 +169,16 @@ class Watcher:
             self.finished = True
             return False
         if sess.aborted:
+            # Ложный старт (15 с без лута / панель пропала): не даём триггеру
+            # немедленно перезапуститься на том же залипшем TITLE — пауза и
+            # требование смены таблички/пропажи панели перед новым стартом.
             self._new_session()
-            self.trigger.reset()
+            self.trigger.reset(retry_cooldown=RETRY_COOLDOWN_S, now=self.t,
+                               need_fresh=True)
             self._set_stage(IDLE, 'ложный старт')
+            cooldown_left = self.trigger.retry_cooldown_left
+            self._say(f'повторный старт: пауза {cooldown_left:g} с и только после '
+                      'смены таблички или пропажи панели')
             return True
         return False
 

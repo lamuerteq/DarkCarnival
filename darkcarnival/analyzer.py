@@ -1,6 +1,6 @@
 """Проверка на записи: тот же Session, что и в живом режиме, но кадры из файла.
 
-    python -m darkcarnival.analyzer "запись.mp4" [--gt GT.json] [--out папка] [--step N]
+    python -m darkcarnival.analyzer "запись.mp4" [--gt ground_truth.json] [--out папка] [--step N]
 
 Печатает ход игры, итоговую карту и сохраняет картинку-отчёт.
 --step N — брать каждый N-й кадр (проверка, как трекер переживёт низкий FPS).

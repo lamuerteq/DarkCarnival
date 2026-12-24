@@ -231,6 +231,9 @@ ESP-оверлея и захвата по-прежнему нужен безра
 | 1 (21.12, 42.8 с) | 2.13 с (таймер сменился в 1.95 с, лут виден с 4.3 с) | 24/24 | 7/7, 70/70 пар | 24/24 | 21.15 с |
 | 2 (22.12, 48.6 с, много героев на поле) | 6.15 с (смена в 6.03 с, лут с 7.17 с) | 24/24 | 7/7, 70/70 пар | 24/24 | 24.98 с |
 
+В v1.3.0 старт на эталонах срабатывает примерно на 0.05–0.10 с раньше
+(2.13 → ~2.05 с, 6.15 → ~6.07 с): таймер в `ARMED` проверяется на каждом кадре.
+
 Матрица устойчивости (12–60 к/с, случайная потеря 50–67 % кадров, 720p/1080p,
 яркость ±15 %): 28 прогонов, 27 точно; в одном (запись 2, потеря 67 % кадров)
 две ошибки последней волны — оба слота помечены «?». Отрезки без старта игры
@@ -268,12 +271,54 @@ ESP-оверлея и захвата по-прежнему нужен безра
   чёрные кадры игнорируются, повторное закрытие требует 0.70 с. На записях
   2, 4, 5, 6 и RU/EN — 0 ложных открытий от героя; реальные открытия совпадают.
 
+### Автокалибровка арены и адаптивная сетка (v1.3.0, config-first)
+
+- Когда сетка из `config.json` не видит лут (новая арена, другое кадрирование
+  камеры), трекер сам подгоняет решётку 4×6: на показе лута — по доскам
+  пьедесталов → кучам лута (гейты: inliers ≥ 20, rms ≤ 5 px, стабильность),
+  на сбросе / поле — по решётке крышек → поле волн. Идентификаторы слотов
+  переносятся, `BurstDecoder.set_grid` перестраивается на новую сетку.
+- Если сетка конфига работает (обычная арена, эталоны), автокалибровка
+  выключена и молчит — поведение не отличается от прежнего.
+- Запись 12-03-03 (новая арена; раньше 0/24 и 0 волн): показ **24/24**,
+  **5/7 волн** (волны 3–7 — точные пары с разметкой, 50/50 пар), итог 24/24
+  против декодированных волн. Пропущенные волны 1–2 пересекаются с панорамой
+  камеры — все слоты честно помечены низкой уверенностью
+  (`wrong_unflagged = 0`), ложного цикла перезапуска нет.
+- Ограничение: волны с движением камеры и непрерывно движущаяся камера
+  (`14-04-59`) по-прежнему требуют динамической регистрации по кадрам.
+  Автокалибровка запускается, только если сетка конфига видит хоть какой-то
+  лут (`loot_seen ≥ 4`), иначе — обычный откат.
+
+### Надёжность автоактивации (v1.3.0)
+
+- Панель проверяется каждые 0.25 с, таймер в `ARMED` — на каждом кадре,
+  захват в `ARMED` — до 60 к/с. Это ловит даже `TITLE` длиной 2 кадра
+  (33 мс при 60 к/с).
+- После ложного старта — пауза повтора 6 с и требование свежего состояния
+  таймера / исчезновения панели: залипшая панель больше не даёт быстрый цикл
+  перезапусков. Следующая обычная игра после «Спасайтесь!» / «Escape!»
+  стартует без задержки.
+- Время старта на эталонных записях стало раньше примерно на 0.05–0.10 с.
+
+### Глобальное распределение лута (v1.3.0)
+
+- Единый большой счёт для мешков (золото + доля `full_gold` − штраф за
+  окклюзию), точный выбор топ-12 больших мешков и проверка компактности
+  сердца.
+- Несколько сердец, отсутствие сердца или окклюзия дают низкую уверенность;
+  недостача сначала поглощается окклюдированными слотами (никогда не
+  форсируется), видимое пограничное продвижение ограничено уверенностью
+  0.35. На обычных записях 24/24 без изменений, на стресс-клипах
+  `wrong_unflagged = 0`.
+
 ### Известные ограничения
 
-- Новые арены и движущаяся камера (например, запись 12-03-03: сдвинутая арена и
-  панорамирование между показом и перемешиванием) по-прежнему не поддерживаются
-  ядром `Session` с фиксированной сеткой; следующий большой шаг — единая
-  регистрация камеры / авто-калибровка.
+- Новые арены и сдвинутая камера теперь частично поддерживаются
+  автокалибровкой (12-03-03: 24/24 показ, 5/7 волн, 0 ошибок без пометки),
+  но волны с панорамированием и непрерывно движущаяся камера (`14-04-59`)
+  по-прежнему требуют динамической регистрации по кадрам; автокалибровка
+  запускается, только если сетка конфига видит лут (`loot_seen ≥ 4`).
 - При ≥4 постоянных препятствиях во время перемешивания декодирование волн может
   блокироваться; сомнительные слоты при этом честно помечаются «?».
 - На стресс-клипе с зумом 0.95 старт срабатывает корректно, но точность геометрии
@@ -282,7 +327,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 Для сообщения об ошибке приложи журнал консоли, время проблемного момента,
 разрешение, способ захвата (`capture`) и `config.json` без личных данных.
 
-Для разработчиков: `python -m unittest discover -s tests -v`.
+Для разработчиков (тесты ядра): `python -m unittest discover -s tests -v`.
 
 ## FAQ
 
@@ -333,7 +378,7 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 
 ## Публикация релиза
 
-После первого push тег **`v1.2.5`** запускает Windows-тесты на Python 3.12 и 3.13,
+После первого push тег **`v1.3.0`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его
@@ -405,13 +450,45 @@ dark, low-saturation empty pedestal held ~0.25 s; bright flashes/black frames
 are ignored and re-close requires 0.70 s. Replays 2/4/5/6 and RU/EN show 0 false
 hero opens, with real picks aligned.
 
-**Known limitations.** New arenas and a moving camera (e.g. recording 12-03-03
-with a shifted arena and camera pan between reveal and shuffle) are still not
-supported by the fixed-grid `Session` core; the next big step is unified camera
-registration/auto-calibration. With ≥4 persistent obstacles during the shuffle,
-wave decoding may be blocked (ambiguity is honestly flagged). The 0.95-zoom
-stress clip triggers correctly, but core vision geometry accuracy under zoom is
-not tuned.
+**Arena auto-calibration and adaptive grid (v1.3.0, config-first).** When the
+grid from `config.json` does not see loot (new arena / different camera
+framing), the tracker fits a 4×6 lattice automatically: on reveal from
+pedestal boards → loot piles (gates: inliers ≥ 20, rms ≤ 5 px, stability),
+on drop/field from the crate-lid lattice → field grid. Slot identities are
+transferred and `BurstDecoder.set_grid` is rebuilt for the new grid. If the
+config grid works (normal arena, references), auto-calibration stays off and
+silent — stock behavior is unchanged. On replay 12-03-03 (new arena,
+previously 0/24, 0 waves): reveal **24/24**, **5/7 waves** (GT waves 3–7
+exact pairs, 50/50 pairs), final 24/24 against the decoded waves; missed
+waves 1–2 overlap the camera pan, so all slots are honestly flagged low
+confidence (`wrong_unflagged = 0`) with no false-start loop. Auto probing
+requires the config grid to see some loot (`loot_seen ≥ 4`), otherwise stock
+fallback applies.
+
+**Reliable auto-activation (v1.3.0).** Panel checks run every 0.25 s, the
+timer is evaluated on every frame in ARMED, and capture goes up to 60 fps in
+ARMED — catching even a 2-frame (33 ms) `TITLE`. After a false-start abort
+there is a 6 s retry cooldown plus a requirement for a fresh timer state /
+panel disappearance, so a lingering panel no longer causes a rapid re-trigger
+loop; the next normal game after “Спасайтесь!” / “Escape!” starts promptly.
+Start times on the references became ~0.05–0.10 s earlier.
+
+**Global loot assignment (v1.3.0).** A combined big score (gold + `full_gold`
+ratio − occlusion penalty), exact top-12 big-bag selection and heart
+compactness validation. Multiple/missing/occluded hearts yield low confidence;
+a deficit is absorbed by occluded slots first (never forced), and visible
+borderline promotion is capped at confidence 0.35. Normal 24/24 is unchanged,
+and stress clips show `wrong_unflagged = 0`.
+
+**Known limitations.** New arenas and a shifted camera are now partially
+supported by auto-calibration (12-03-03: 24/24 reveal, 5/7 waves, 0
+wrong-unflagged), but bursts overlapping camera motion and a continuously
+moving camera (`14-04-59`) still need dynamic per-frame registration;
+auto-calibration only runs when the config grid sees some loot
+(`loot_seen ≥ 4`), otherwise stock fallback applies. With ≥4 persistent
+obstacles during the shuffle, wave decoding may be blocked (ambiguity is
+honestly flagged). The 0.95-zoom stress clip triggers correctly, but core
+vision geometry accuracy under zoom is not tuned.
 Windows (self-contained exe or source with Python 3.10+); Russian and English UI. Screen pixels only: no game-memory access,
 injection, auto-clicking or automated input. It only **blocks the user's mouse**
 during reveal/shuffle; **F8 releases immediately**, with a 30-second limit and a
@@ -472,6 +549,6 @@ references is unchanged. After 7 waves the map is frozen: crate contents never
 change after the shuffle finishes, only opened/disappeared crates are tracked,
 and the mouse is released. Fail-silent startup update checks
 (`check_updates`, `DC_NO_UPDATE_CHECK=1`, `DC_UPDATE_CHECK=0`) run in the
-background and never block launch; fixed-grid arenas only (moving camera/arena
-and auto-calibration remain future work).
+background and never block launch; new arenas and moving camera are only
+partially supported via config-first auto-calibration (see v1.3.0 notes).
 MIT license, copyright 2026 muerte.

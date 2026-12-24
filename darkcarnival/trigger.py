@@ -235,6 +235,8 @@ def timer_state(frame) -> str:
 # ----------------------------------------------------------------------
 IDLE, ARMED, GAME = 'idle', 'armed', 'game'
 STAGE_RU = {IDLE: 'ожидание мини-игры', ARMED: 'мини-игра найдена — жду начала', GAME: 'игра идёт'}
+# Пауза после ложного старта перед правом на новый старт (сек).
+RETRY_COOLDOWN_S = 6.0
 
 
 class GameTrigger:
@@ -246,18 +248,24 @@ class GameTrigger:
     отсчёт может мелькнуть <0.2 с или не появиться вовсе.
 
     update() вызывается с любым шагом; сам решает, что проверять:
-      IDLE  — панель раз в PANEL_EVERY_S;
-      ARMED — панель раз в PANEL_EVERY_S, табличку таймера каждые TIMER_EVERY_S.
+      IDLE  — панель раз в PANEL_EVERY_S (4 к/с в живом режиме → ARM за ~0.25–0.5 с);
+      ARMED — панель раз в PANEL_EVERY_S, табличку таймера на каждом кадре
+              (до 60 к/с: короткий TITLE в 2 кадра при 60 к/с = 33 мс успевает
+              дать TITLE_ON=2 подряд).
     Возвращает 'armed' | 'idle' | 'start' | None.
+
+    После сброса с need_fresh=True (ложный старт/панель пропала) в ARMED
+    старт не срабатывает на том же залипшем TITLE: нужно сначала увидеть
+    не-TITLE табличку (DIGITS/OTHER/END) или пропажу панели, а также переждать
+    cooldown (retry_cooldown секунд от now).
     """
 
-    PANEL_EVERY_S = 0.5
-    # 0.06, а не 0.1: на 30 к/с (шаг 1/30 с) табличка TITLE иногда держится
-    # всего 4 кадра (0.133 с). При 0.1 с с плавающей погрешностью второй опрос
-    # мог прийти на 4-й кадр (9.533 вместо 9.5) и короткий TITLE терялся.
-    # С 0.06 с на 30 к/с опрос идёт каждые 2 кадра (0.0667 с) — любые 4 кадра
-    # TITLE подряд дают минимум 2 проверки; на 60 к/с — каждые 4 кадра.
-    TIMER_EVERY_S = 0.06
+    PANEL_EVERY_S = 0.25
+    # 0.0 — в ARMED проверять табличку на каждом обработанном кадре. При 60 к/с
+    # (ARMED fps = min(game_fps, 60)) это позволяет поймать TITLE длиной 2 кадра
+    # (33 мс) двумя проверками подряд; прежние 0.06 с на 60 к/с опрашивали лишь
+    # каждый ~4-й кадр (TITLE в 2–3 кадра проскакивал между опросами).
+    TIMER_EVERY_S = 0.0
     _EPS = 1e-6             # допуск на погрешность float при сравнении времени
     PANEL_ON = 2            # столько проверок подряд с панелью → ARMED
     PANEL_GONE_S = 8.0      # панели нет столько → обратно в IDLE
@@ -268,7 +276,14 @@ class GameTrigger:
     def __init__(self):
         self.reset()
 
-    def reset(self):
+    def reset(self, retry_cooldown=0.0, now=None, need_fresh=False):
+        """Сброс в IDLE.
+
+        retry_cooldown/now — до какого времени (now + retry_cooldown) старт
+        запрещён; need_fresh — требовать смены таблички/пропажи панели перед
+        следующим стартом (чтобы не перезапускаться на том же залипшем TITLE).
+        Обычный сброс (после нормального конца игры) — без ограничений.
+        """
         self.stage = IDLE
         self._panel_at = -1e9
         self._timer_at = -1e9
@@ -279,6 +294,15 @@ class GameTrigger:
         self._title_n = 0
         self.timer = OTHER
         self.panel = False
+        self._need_fresh = bool(need_fresh)
+        self._cooldown_until = (-1e9 if not retry_cooldown or now is None
+                                else float(now) + float(retry_cooldown))
+        self._last_t = float(now) if now is not None else -1e9
+
+    @property
+    def retry_cooldown_left(self):
+        """Оставшееся время cooldown (для диагностики/логов)."""
+        return max(0.0, self._cooldown_until - self._last_t)
 
     def due(self, t) -> bool:
         """Нужен ли этот кадр (чтобы не тратить процессор в простое)."""
@@ -288,6 +312,7 @@ class GameTrigger:
 
     def update(self, frame, t):
         ev = None
+        self._last_t = t
         panel_checked = False           # self.panel снят с этого же кадра
         if t - self._panel_at >= self.PANEL_EVERY_S - self._EPS:
             panel_checked = True
@@ -298,6 +323,9 @@ class GameTrigger:
                 self._panel_hits += 1
             else:
                 self._panel_hits = 0
+                self._title_n = 0
+                # Панель пропала/отсутствует — это уже не тот же залипший экран.
+                self._need_fresh = False
             if self.stage == IDLE and self._panel_hits >= self.PANEL_ON:
                 self.stage = ARMED
                 self._digits_n = self._title_n = 0
@@ -311,6 +339,10 @@ class GameTrigger:
             self._timer_at = t
             st = timer_state(frame)
             self.timer = st
+            if st != TITLE:
+                # DIGITS/OTHER/END: табличка сменилась — это не тот же залипший
+                # TITLE, с которого сорвался ложный старт.
+                self._need_fresh = False
             if st == DIGITS:
                 self._digits_n += 1
                 self._digits_t = t
@@ -326,11 +358,13 @@ class GameTrigger:
                         self._panel_seen_t = t
                 if self.panel:
                     self._title_n += 1
-                    if self._title_n >= self.TITLE_ON:
+                    if (self._title_n >= self.TITLE_ON and not self._need_fresh
+                            and t - self._cooldown_until >= -self._EPS):
                         self.stage = GAME
                         return 'start'
                 else:
                     self._title_n = 0
+                    self._need_fresh = False
             else:
                 # END («Спасайтесь!» / «Escape!») и OTHER не запускают игру; TITLE после них
                 # может быть началом следующей мини-игры (в т.ч. без отсчёта).

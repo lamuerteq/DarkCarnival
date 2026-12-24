@@ -86,6 +86,11 @@ class BurstDecoder:
 
     def __init__(self, grid: Grid):
         self.grid = grid
+        self._set_geometry(grid)
+        self.reset()
+
+    def _set_geometry(self, grid: Grid):
+        """Предвычислить геометрию пар/окон под сетку (без сброса состояния волн)."""
         n = N_SLOTS
         # в записи все 70 обменов — между соседями (по стороне или диагонали);
         # дальние пары не рассматриваем: через них проходят крышки стоящих ящиков
@@ -105,7 +110,16 @@ class BurstDecoder:
         self._map_shape = (grid.small_h, grid.small_w)
         self._idx1 = Evidence._box_indices(self._q1, self._h1, grid.small_w, grid.small_h)
         self._idx2 = Evidence._box_indices(self._q2, self._h2, grid.small_w, grid.small_h)
-        self.reset()
+
+    def set_grid(self, grid: Grid):
+        """Сменить сетку поля без потери состояния: индексы слотов те же.
+
+        Используется после фазовой авто-калибровки (Grid_reveal -> Grid_field):
+        content/classes/slot_conf/bursts/excluded и прочее сохраняются.
+        """
+        self.grid = grid
+        self._set_geometry(grid)
+        return self
 
     def reset(self, classes=None):
         self.content = list(range(N_SLOTS))   # content[slot] = исходный слот, чей лут сейчас тут

@@ -20,6 +20,7 @@ from collections import deque
 import numpy as np
 
 from . import vision
+from . import calibration
 from .vision import N_SLOTS, BIG, HEART, UNKNOWN, Grid, Evidence, LootAccumulator
 from .shuffle import BurstDecoder, EMPTY_OCC, START_EMPTY
 from .trigger import DIGITS, TITLE
@@ -82,6 +83,23 @@ CAMERA_STILL_PX = 1.2     # сдвиг камеры между кадрами м
 CAMERA_STILL_S = 0.2
 LOOT_EVERY_S = 0.05       # как часто пересчитывать loot_metrics в IDLE/REVEAL (≈20 Гц)
 LOW_CONF = 0.6            # ниже — слот в схеме помечается «?»
+
+# Авто-калибровка поля по фазам (calibration.py). Включается ТОЛЬКО когда
+# обычная сетка из config.json не видит игру: сначала всегда обычный путь.
+AUTO_PROBE_DELAY_S = 2.5      # столько от старта игры обычная сетка пробует show первой
+AUTO_FAIL_LOOT = 4            # «лут виден» для фиксации провала обычной сетки
+AUTO_FAIL_S = 0.5             # столько подряд провал обычной сетки — можно калибровать
+AUTO_REVEAL_MIN_SAMPLES = 6   # меньше выборок показа к падению — не доверяем разметке
+AUTO_DROP_LIDS_S = 0.10       # столько подряд крышек >= CRATES_DROP — ящики упали
+AUTO_DROP_LOW_S = 0.25        # столько подряд лута < AUTO_DROP_LOOT_LOW — ящики упали
+AUTO_DROP_LOOT_LOW = 6
+AUTO_LID_MIN_SIDE = 15.0      # широкая сторона крышки для детектора поля
+AUTO_FIELD_TIMEOUT_S = 10.0   # поле не откалибровалось — откат к обычной сетке
+AUTO_GRID_CHANGE_PX = 6.0     # сдвиг устойчивой сетки поля, при котором её меняем
+AUTO_REFINE_WINDOW_S = 8.0    # уточняем сетку поля только до первой волны/окна
+AUTO_MAX_REVEAL_LOCKS = 2     # столько замков показа без падения — и хватит
+AUTO_LATE_LOCK_S = 2.5        # поле заперлось позже — ранние волны могли пройти мимо
+AUTO_LATE_CONF = 0.5          # ...тогда уверенность слотов не выше этого (< LOW_CONF)
 
 
 @dataclass
@@ -168,6 +186,19 @@ class Session:
         self._selection_started = False
         self._history = deque()
         self._recover_after_pause = False
+        # --- фазовая авто-калибровка (включается только при провале сетки конфига)
+        self._base_grid = grid                # номинальная сетка из конфига (откат/трекер)
+        self._auto_on = bool(self.cfg.get('auto_calibrate', True))
+        self._auto_mode = None                # None | 'reveal' | 'drop' | 'shuffle'
+        self._config_route_ok = False         # обычная сетка уже сработала в этой игре
+        self._auto_reveal_cal = None          # calibration.RevealCalibrator
+        self._auto_field = None               # calibration.FieldCalibrator
+        self._auto_drop_t = None
+        self._auto_lid_count = 0
+        self._auto_lid_at = -1e9
+        self._auto_fail_since = None
+        self._auto_reveal_locks = 0
+        self._auto_late_lock = False
 
     def _lock(self):
         if self._lock_started is not None:
@@ -232,8 +263,12 @@ class Session:
         """Выход из паузы: время паузы не должно съедать окно ложного старта."""
         self.paused = False
         if self._paused_at is not None:
+            paused_s = max(0.0, self.t - self._paused_at)
             if self.triggered_at is not None:
-                self.triggered_at += max(0.0, self.t - self._paused_at)
+                self.triggered_at += paused_s
+            if self._auto_drop_t is not None:
+                self._auto_drop_t += paused_s
+            self._auto_fail_since = None
             self._paused_at = None
 
     def toggle_pause(self):
@@ -272,7 +307,7 @@ class Session:
             self._say(f'→ {PHASE_RU[ph]}' + (f' ({why})' if why else ''))
 
     # ------------------------------------------------------------------
-    def update(self, frame: np.ndarray, t: float) -> Result:
+    def update(self, frame: np.ndarray, t: float, tracker_state=None) -> Result:
         self.t = float(t)
         if self.finished:
             return self.result()
@@ -354,26 +389,268 @@ class Session:
         if ph == IDLE:
             ok = self.loot_seen >= REVEAL_LOOT_MIN and self.crates <= CRATES_FEW
             if self._timer('reveal', ok) >= REVEAL_ENTER_S:
+                self._config_route_ok = True
                 counts = self.cfg.get('loot_counts') or {}
                 self._acc = LootAccumulator(counts.get('big', 12), counts.get('heart', 1))
                 self._settled = False
                 self.preview = [UNKNOWN] * N_SLOTS
                 self._set_phase(REVEAL, f'лут виден на {self.loot_seen} слотах')
                 self._lock()
+            elif self._auto_probe_enabled(ok, t):
+                g, info = self._auto_reveal_observer().observe(frame, t)
+                if g is not None:
+                    self._enter_auto_reveal(g, info, t)
         elif ph == REVEAL:
-            self._update_reveal(frame)
+            if self._auto_mode == 'reveal':
+                self._update_reveal_auto(frame, t)
+            else:
+                self._update_reveal(frame)
         elif ph == DROP:
-            settled = self._timer('drop_ok', int((occ < EMPTY_OCC).sum()) <= 2)
-            lost = self._timer('drop_lost', self.crates <= CRATES_FEW)
-            if settled >= DROP_SETTLE_S:
-                self.decoder.reset(self.reveal)
-                self._set_phase(SHUFFLE, 'все 24 ящика на местах')
-            elif lost >= DROP_ABORT_S:
-                self._set_phase(IDLE, 'ящики пропали')
-                self._cancel_lock('падение ящиков отменено')
+            if self._auto_mode == 'drop':
+                self._update_drop_auto(frame, t, tracker_state=tracker_state)
+            else:
+                settled = self._timer('drop_ok', int((occ < EMPTY_OCC).sum()) <= 2)
+                lost = self._timer('drop_lost', self.crates <= CRATES_FEW)
+                if settled >= DROP_SETTLE_S:
+                    self.decoder.reset(self.reveal)
+                    self._set_phase(SHUFFLE, 'все 24 ящика на местах')
+                elif lost >= DROP_ABORT_S:
+                    self._set_phase(IDLE, 'ящики пропали')
+                    self._cancel_lock('падение ящиков отменено')
         else:
+            if (self._auto_mode == 'shuffle' and ph == SHUFFLE
+                    and not self.decoder.bursts and not self.paused):
+                if self._auto_refine_field(frame, t, tracker_state=tracker_state):
+                    evid = Evidence(frame, self.grid)
+                    occ = evid.occupancy()
+                    self.crates = int((occ >= EMPTY_OCC).sum())
             self._update_field(evid, occ)
         return self.result()
+
+    # ------------------------------------------------------------------
+    # Авто-калибровка поля по фазам: обычная сетка конфига всегда пробует
+    # первой; авто включается только когда она не видит лут/ящики.
+    # ------------------------------------------------------------------
+    def _auto_probe_enabled(self, ok, t):
+        """Можно ли пробовать калибровку показа лута (обычная сетка провалилась)."""
+        if self._auto_not_probing(ok):
+            return False
+        if self.loot_seen >= AUTO_FAIL_LOOT:
+            if self._auto_fail_since is None:
+                self._auto_fail_since = t
+            fail_s = t - self._auto_fail_since
+        else:
+            self._auto_fail_since = None
+            fail_s = 0.0
+        if fail_s < AUTO_FAIL_S:
+            return False
+        return (t - self.triggered_at) >= AUTO_PROBE_DELAY_S
+
+    def _auto_not_probing(self, ok):
+        if (not self._auto_on or self._config_route_ok or self._auto_mode is not None
+                or self.triggered_at is None or self.paused or ok):
+            self._auto_fail_since = None
+            return True
+        return False
+
+    def _auto_reveal_observer(self):
+        if self._auto_reveal_cal is None:
+            self._auto_reveal_cal = calibration.RevealCalibrator(
+                self._base_grid.w, self._base_grid.h)
+        return self._auto_reveal_cal
+
+    def _auto_reset_grid_tracking(self):
+        self._open_crops = None
+
+    def _enter_auto_reveal(self, g, info, t):
+        self._auto_reveal_locks += 1
+        self.grid = g
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(g)
+        self.decoder.reset(None)
+        counts = self.cfg.get('loot_counts') or {}
+        self._acc = LootAccumulator(counts.get('big', 12), counts.get('heart', 1))
+        self._settled = True                  # камера подтверждена гейтом дрейфа
+        self._still = True
+        self._still_since = t
+        self.preview = [UNKNOWN] * N_SLOTS
+        self._auto_mode = 'reveal'
+        self._auto_lid_count = 0
+        self._auto_lid_at = -1e9
+        self.loot_seen = 0
+        self._loot_at = -1e9
+        self._prev_gray = None
+        tl, br = g.slots[0], g.slots[N_SLOTS - 1]
+        self._say(f'авто-сетка показа: дощечки {info.get("inl", 0)}/24, '
+                  f'rms {info.get("rms", 0.0):.2f} px, дрейф {info.get("drift", 0.0):.1f} px, '
+                  f'кучек {info.get("n_piles", 0)}, '
+                  f'TL=({tl[0]:.0f},{tl[1]:.0f}) BR=({br[0]:.0f},{br[1]:.0f})')
+        self._set_phase(REVEAL, 'авто-калибровка сетки показа')
+
+    def _update_reveal_auto(self, frame, t):
+        acc = self._acc
+        loot = self.loot_seen
+        if acc is not None and loot >= REVEAL_KEEP_MIN:
+            acc.feed_frame(frame, self.grid, t)
+            if acc.frames >= 3 and acc._rr % 12 == 0:
+                self.preview = acc.classify()[0]
+        low = loot < REVEAL_KEEP_MIN
+        if low:
+            # Лут пропал — вероятно, ящики уже падают: дешёвый детектор крышек.
+            if t - self._auto_lid_at >= 0.05 - 1e-9:
+                self._auto_lid_at = t
+                try:
+                    _xy, side, _clip = calibration.detect_lids(frame)
+                    self._auto_lid_count = int((side >= AUTO_LID_MIN_SIDE).sum())
+                except Exception:
+                    self._auto_lid_count = 0
+            lids_n = self._auto_lid_count
+        else:
+            self._auto_lid_count = 0
+            lids_n = 0
+        drop_lids = self._timer('auto_drop_lids', lids_n >= CRATES_DROP) >= AUTO_DROP_LIDS_S
+        drop_loot = self._timer('auto_drop_loot', loot < AUTO_DROP_LOOT_LOW) >= AUTO_DROP_LOW_S
+        if drop_lids or drop_loot:
+            if acc is not None and acc.frames >= AUTO_REVEAL_MIN_SAMPLES:
+                labels, conf, slot_conf = acc.classify(full=True)
+                self._new_game(labels, conf, slot_conf)
+                self._auto_mode = 'drop'
+                self._auto_drop_t = t
+                self._auto_lid_count = 0
+                self._auto_lid_at = -1e9
+                self._auto_field = calibration.FieldCalibrator(
+                    self._base_grid.w, self._base_grid.h,
+                    tracker_base_corners=self._base_grid.corners)
+                self._auto_field.reset(t)
+                self._set_phase(DROP, f'ящики падают (авто-сетка, выборок {acc.frames})')
+                return
+            self._auto_reveal_lost('слишком короткий показ лута (авто-сетка)')
+            return
+        if self._timer('lost', low) >= REVEAL_LOST_S:
+            self._auto_reveal_lost('показ лута без ящиков — отмена авто-сетки')
+
+    def _auto_reveal_lost(self, why):
+        """Авто-показ не завершился падением: вернуть обычную сетку и ждать."""
+        self.grid = self._base_grid
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(self.grid)
+        self.decoder.reset(None)
+        self.reveal = [UNKNOWN] * N_SLOTS
+        self.labels = [UNKNOWN] * N_SLOTS
+        self._acc = None
+        self.preview = [UNKNOWN] * N_SLOTS
+        self.loot_seen = 0
+        self._loot_at = -1e9
+        self._auto_mode = None
+        self._auto_lid_count = 0
+        self._auto_lid_at = -1e9
+        self._auto_fail_since = None
+        self._auto_drop_t = None
+        self._auto_field = None
+        if self._auto_reveal_locks >= AUTO_MAX_REVEAL_LOCKS:
+            self._config_route_ok = True      # больше не пробуем в этой сессии
+        self._set_phase(IDLE, why)
+        self._cancel_lock(why)
+
+    def _update_drop_auto(self, frame, t, tracker_state=None):
+        if self._auto_field is None:
+            self._auto_field = calibration.FieldCalibrator(
+                self._base_grid.w, self._base_grid.h,
+                tracker_base_corners=self._base_grid.corners)
+            self._auto_field.reset(self._auto_drop_t)
+        if self._auto_drop_t is not None and t - self._auto_drop_t > AUTO_FIELD_TIMEOUT_S:
+            self._auto_abort_fallback('поле не откалибровалось — возврат к обычной сетке')
+            return
+        g, info = self._auto_field.observe(frame, t, tracker_state=tracker_state)
+        if g is not None:
+            self._enter_auto_shuffle(g, info, t)
+
+    def _enter_auto_shuffle(self, g, info, t):
+        self.grid = g
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(g)
+        self.decoder.reset(self.reveal)
+        self.labels = list(self.reveal)
+        self._empty_ema[:] = 0.0
+        self._open_armed[:] = False
+        self._open_conf[:] = 0.0
+        self._open_close_for[:] = 0.0
+        self._auto_mode = 'shuffle'
+        self._auto_late_lock = (self._auto_drop_t is not None
+                                and t - self._auto_drop_t > AUTO_LATE_LOCK_S)
+        tl, br = g.slots[0], g.slots[N_SLOTS - 1]
+        if info.get('source') == 'lids':
+            extra = (f'крышки {info.get("inl", 0)}/24, rms {info.get("rms", 0.0):.2f} px, '
+                     f'разброс {info.get("scatter", 0.0):.2f} px')
+        else:
+            extra = (f'трекер, ящиков {info.get("count", 0)}, '
+                     f'разброс {info.get("scatter", 0.0):.2f} px')
+        self._say(f'авто-сетка поля ({extra}, устойчива {info.get("span", 0.0):.2f} с): '
+                  f'TL=({tl[0]:.0f},{tl[1]:.0f}) BR=({br[0]:.0f},{br[1]:.0f})')
+        if self._auto_late_lock:
+            self._say(f'сетка поля заперлась через {t - self._auto_drop_t:.1f} с после падения — '
+                      f'ранние волны могли быть пропущены, уверенность слотов снижена')
+        self._auto_apply_late_flag()
+        self._set_phase(SHUFFLE, 'сетка поля откалибрована')
+
+    def _auto_apply_late_flag(self):
+        if self._auto_late_lock:
+            self.decoder.slot_conf[:] = np.minimum(self.decoder.slot_conf, AUTO_LATE_CONF)
+
+    def _auto_refine_field(self, frame, t, tracker_state=None):
+        """Пока не разобрана первая волна — проверить, не уехала ли сетка поля."""
+        if self._auto_field is None or self._auto_drop_t is None:
+            return False
+        if t - self._auto_drop_t > AUTO_REFINE_WINDOW_S:
+            return False
+        g, info = self._auto_field.observe(frame, t, tracker_state=tracker_state)
+        if g is None:
+            return False
+        diff = calibration.grids_max_corner_diff(g, self.grid)
+        if diff <= AUTO_GRID_CHANGE_PX:
+            return False
+        self.grid = g
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(g)
+        self.decoder.reset(self.reveal)
+        self.labels = list(self.reveal)
+        self._empty_ema[:] = 0.0
+        self._open_armed[:] = False
+        self._open_conf[:] = 0.0
+        self._open_close_for[:] = 0.0
+        self._auto_apply_late_flag()
+        tl, br = g.slots[0], g.slots[N_SLOTS - 1]
+        self._say(f'авто-сетка поля уточнена (сдвиг {diff:.1f} px): '
+                  f'TL=({tl[0]:.0f},{tl[1]:.0f}) BR=({br[0]:.0f},{br[1]:.0f})')
+        return True
+
+    def _auto_abort_fallback(self, why):
+        """Авто-калибровка не удалась: вернуть обычную сетку и обычное поведение."""
+        self.grid = self._base_grid
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(self.grid)
+        self.decoder.reset(None)
+        self.reveal = [UNKNOWN] * N_SLOTS
+        self.labels = [UNKNOWN] * N_SLOTS
+        self.reveal_conf = 0.0
+        self.reveal_slot_conf = [0.0] * N_SLOTS
+        self.has_answer = False
+        self._acc = None
+        self.preview = [UNKNOWN] * N_SLOTS
+        self._auto_mode = None
+        self._auto_field = None
+        self._auto_drop_t = None
+        self._auto_lid_count = 0
+        self._auto_lid_at = -1e9
+        self._auto_fail_since = None
+        self._auto_late_lock = False
+        self._config_route_ok = True
+        self._empty_ema[:] = 0.0
+        self._open_armed[:] = False
+        self._open_conf[:] = 0.0
+        self._open_close_for[:] = 0.0
+        self._set_phase(IDLE, why)
+        self._cancel_lock(why)
 
     # ------------------------------------------------------------------
     def _camera_motion(self, frame):

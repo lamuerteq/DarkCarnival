@@ -392,6 +392,31 @@ class TriggerTests(unittest.TestCase):
                 self.assertLessEqual(start_t,
                                      title_t0 + (title_frames - 1) / 30.0 + 1e-9)
 
+    def test_title_short_window_at_60fps_starts_at_any_poll_phase(self):
+        # 60 к/с: TITLE может держаться всего 2 кадра (33 мс), 3 (50 мс) или
+        # 4–6. В ARMED табличка проверяется на каждом кадре (TIMER_EVERY_S=0),
+        # поэтому даже 2 кадра TITLE дают TITLE_ON=2 подряд при любом сдвиге.
+        digits = frame(True, 'timer_digits')
+        title = frame(True, 'timer_title')
+        for title_frames in (2, 3, 4, 6):
+            for phase in range(4):
+                g = GameTrigger()
+                t = 0.0
+                events = []
+                seq = [digits] * (45 + phase) + [title] * title_frames + [digits] * 30
+                for f in seq:
+                    ev = g.update(f, t) if g.due(t) else None
+                    if ev:
+                        events.append((t, ev))
+                    t += 1.0 / 60.0
+                self.assertEqual([e for _, e in events], ['armed', 'start'],
+                                 (title_frames, phase))
+                self.assertEqual(g.stage, trigger.GAME)
+                title_t0 = (45 + phase) / 60.0
+                start_t = events[1][0]
+                self.assertGreaterEqual(start_t, title_t0 - 1e-9)
+                self.assertLessEqual(start_t, title_t0 + 1.0 / 60.0 + 1e-9)
+
     def test_title_already_visible_on_arm_starts(self):
         # панель распозналась, когда TITLE уже горит (игра началась без отсчёта)
         g, ev = run([(3.0, frame(True, 'timer_title'))], dt=0.05)
@@ -480,7 +505,74 @@ class TriggerTests(unittest.TestCase):
     def test_idle_is_cheap(self):
         g = GameTrigger()
         checks = sum(1 for i in range(600) if g.due(i / 60) and g.update(frame(False, None), i / 60) is None)
-        self.assertLessEqual(checks, 21)            # 10 с при 60 к/с → ~2 проверки в секунду
+        self.assertLessEqual(checks, 41)            # 10 с при 60 к/с → ~4 проверки в секунду (0.25 с)
+
+    def test_armed_checks_timer_every_frame(self):
+        # В ARMED табличка опрашивается на каждом кадре (TIMER_EVERY_S=0).
+        g = GameTrigger()
+        self.assertTrue(g.update(frame(True, 'timer_digits'), 0.0) is None)
+        self.assertEqual(g.update(frame(True, 'timer_digits'), 0.25), 'armed')
+        for i in range(1, 10):
+            self.assertTrue(g.due(0.25 + i / 60.0))
+        g.update(frame(True, 'timer_title'), 0.5)
+        self.assertEqual(g.update(frame(True, 'timer_title'), 0.5 + 1.0 / 60.0), 'start')
+
+    # --- анти-перезапуск после ложного старта ---------------------------
+    def test_reset_cooldown_and_fresh_block_lingering_title(self):
+        # Тот же залипший TITLE после сброса с cooldown+fresh: даже когда
+        # cooldown истёк, без смены таблички/пропажи панели старта нет.
+        g = GameTrigger()
+        g.reset(retry_cooldown=6.0, now=0.0, need_fresh=True)
+        _, ev = run([(8.0, frame(True, 'timer_title'))], g=g, start=0.0)
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+        self.assertTrue(g._need_fresh)
+
+    def test_reset_fresh_state_any_non_title_timer_allows_start(self):
+        for timer in ('timer_digits', None, 'timer_end'):
+            with self.subTest(timer=timer):
+                g = GameTrigger()
+                g.reset(retry_cooldown=6.0, now=0.0, need_fresh=True)
+                _, ev = run([(7.0, frame(True, 'timer_title'))], g=g, start=0.0)
+                self.assertEqual([e for _, e in ev], ['armed'])
+                # Панель на месте, табличка сменилась на DIGITS/OTHER/END —
+                # состояние свежее, следующий TITLE запускает игру.
+                _, ev2 = run([(0.3, frame(True, timer)),
+                              (0.3, frame(True, 'timer_title'))], g=g, start=7.0)
+                self.assertEqual([e for _, e in ev2], ['start'], timer)
+                self.assertEqual(g.stage, trigger.GAME)
+
+    def test_reset_fresh_cleared_by_panel_disappearing(self):
+        g = GameTrigger()
+        g.reset(retry_cooldown=6.0, now=0.0, need_fresh=True)
+        _, ev = run([(7.0, frame(True, 'timer_title'))], g=g, start=0.0)
+        self.assertEqual([e for _, e in ev], ['armed'])
+        # Панель пропала на 0.3 с и вернулась с TITLE — это уже свежий экран.
+        _, ev2 = run([(0.3, frame(False, 'timer_title')),
+                      (0.4, frame(True, 'timer_title'))], g=g, start=7.0)
+        self.assertEqual([e for _, e in ev2], ['start'])
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_reset_cooldown_blocks_even_after_fresh_state(self):
+        g = GameTrigger()
+        g.reset(retry_cooldown=6.0, now=10.0, need_fresh=True)
+        # DIGITS при видимой панели снимает fresh, но cooldown ещё до 16.0.
+        _, ev = run([(0.6, frame(True, 'timer_digits')),
+                     (1.0, frame(True, 'timer_title'))], g=g, start=10.0)
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+        # TITLE держится дальше: старт только после истечения cooldown.
+        _, ev2 = run([(5.0, frame(True, 'timer_title'))], g=g, start=11.6)
+        self.assertEqual([e for _, e in ev2], ['start'])
+        self.assertGreaterEqual(ev2[0][0], 16.0 - 1e-6)
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_plain_reset_has_no_cooldown_or_fresh_requirement(self):
+        # Обычный сброс (после нормального конца игры) не тормозит следующую игру.
+        g = GameTrigger()
+        g.reset()
+        self.assertFalse(g._need_fresh)
+        self.assertEqual(g._cooldown_until, -1e9)
 
     # --- английский интерфейс: панель «MYSTERY SHUFFLE» -----------------
     def test_english_countdown_then_title_starts(self):

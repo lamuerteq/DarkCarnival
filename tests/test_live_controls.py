@@ -298,6 +298,41 @@ class LiveControlTests(unittest.TestCase):
         runner.watcher.update.assert_called_once()
         self.assertFalse(hasattr(runner, 'tracker_state'))
 
+    def test_loop_uses_high_capture_fps_in_armed(self):
+        # ARMED: захват до 60 к/с (min(game_fps, 60)), чтобы короткий TITLE
+        # в 2 кадра при 60 к/с не проскакивал между кадрами.
+        runner = self.make()
+        runner.watcher.stage = ARMED
+        runner._active = True
+        runner._active_since = 0.0
+        runner._t0 = None
+        frame = np.zeros((810, 1440, 3), np.uint8)
+        seq = {'n': 0}
+
+        def latest():
+            if seq['n'] == 0:
+                seq['n'] += 1
+                return frame, 1, time.perf_counter()
+            return None, -1, 0.0
+
+        runner.cap = Mock()
+        runner.cap.error = None
+        runner.cap.fps = 4
+        runner.cap.alive.return_value = True
+        runner.cap.latest_with_seq.side_effect = latest
+        runner.watcher.update = Mock(return_value=runner.result)
+        th = threading.Thread(target=runner._loop, daemon=True)
+        th.start()
+        deadline = time.monotonic() + 1.0
+        while not runner.watcher.update.called and time.monotonic() < deadline:
+            time.sleep(0.005)
+        fps_seen = runner.cap.fps
+        runner._stop.set()
+        th.join(timeout=1.0)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(fps_seen, 60)
+        runner.watcher.update.assert_called_once()
+
     # ------------------------------------------------------------------
     # ESP crate tracker gating by phase/stage and ~30 Hz throttling
     def _tracker_runner(self, phase=SHUFFLE, stage=GAME):

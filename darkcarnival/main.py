@@ -306,12 +306,15 @@ class LiveRunner:
                     self.cap.fps = 4
                     time.sleep(0.02)
                     continue
-                # в простое захват почти не нужен: 4 к/с, панель найдена — 15, игра — полный
+                # в простое захват почти не нужен: 4 к/с, панель найдена — до 60
+                # (ловим короткий TITLE), игра — полный
                 self.cap.fps = self.watcher.wants_fps(game_fps)
                 frame, seq, ts = self.cap.latest_with_seq()
                 if (frame is None or seq == last
                         or ts < getattr(self, '_active_since', 0.0)):
-                    time.sleep(0.002 if self.watcher.stage == ST_GAME else 0.02)
+                    # В ARMED новый кадр (60 к/с ≈ 16.7 мс) ждём без 20-мс сна:
+                    # иначе короткий TITLE в 2 кадра проскакивает между выборками.
+                    time.sleep(0.02 if self.watcher.stage == ST_IDLE else 0.002)
                     continue
                 last = seq
                 if self._t0 is None:

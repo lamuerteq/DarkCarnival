@@ -606,6 +606,7 @@ class LootAccumulator:
     """
 
     BIG_MIN = 0.09        # абсолютный минимум для большого мешка (доля side²)
+    BIG_PROMOTE_MIN = 0.045   # порог «пограничного» золота для добора по количеству
     HEART_MIN = HEART_MIN_AREA
     SAMPLE_EVERY_S = 1.0 / 6.0
     MAX_SAMPLES = 40
@@ -699,7 +700,23 @@ class LootAccumulator:
                 self._update_slot(k)
 
     def classify(self, full=False):
-        """(labels, доля известных, conf[24])."""
+        """(labels, доля известных, conf[24]).
+
+        Классификация с глобальным ограничением по составу раздачи (n_big
+        больших мешков, n_heart сердец). Для каждого слота считается combined-
+        оценка «большой мешок»: золото с привязкой к месту, слегка штрафуемое
+        за расхождение с полной медианой (full_gold) и за постоянный инородный
+        окклюдер. Слоты с достаточным золотом (g >= BIG_MIN) выбираются в BIG
+        по убыванию оценки, но не больше n_big; лишние сильные кандидаты
+        получают низкую уверенность. Если сильных меньше n_big, дефицит
+        сначала объясняется закрытыми окклюдером слотами: их нельзя уверенно
+        назвать ни BIG, ни OTHER, поэтому они остаются OTHER с низкой
+        уверенностью, а не выбираются наугад. Если окклюдеров не хватает для
+        объяснения дефицита, добираются лучшие видимые пограничные слоты
+        (тоже с низкой уверенностью); если улик нет вовсе — граница только
+        флагуется. Сердце — только валидный компактный красный кандидат;
+        несколько/отсутствие кандидатов трактуются консервативно.
+        """
         labels = [UNKNOWN] * N_SLOTS
         conf = [0.0] * N_SLOTS
         if self.frames < self.MIN_SAMPLES:
@@ -737,7 +754,64 @@ class LootAccumulator:
             # не могут быть уверенно «не сердце» — помечаем их низкой уверенностью
             heart_missing = True
         others = [k for k in range(N_SLOTS) if k != heart]
-        thr = self._big_threshold(g[others])
+
+        # Комбинированная оценка «большой мешок»: якорное золото — основной
+        # сигнал, поддержка median/full_gold и видимость (не окклюдер) —
+        # поправки для ранжирования при выборе top-n_big.
+        support = np.clip(self.full_gold / np.maximum(g, 1e-6), 0.0, 1.0)
+        score = g * (0.75 + 0.25 * support)
+        score = np.where(occ, score * 0.85, score)
+
+        def rank_key(k):
+            return (float(score[k]), float(g[k]), float(self.clean[k]), -k)
+
+        if self.n_big > 0:
+            strong = [k for k in others if g[k] >= self.BIG_MIN]
+            strong.sort(key=rank_key, reverse=True)
+            selected = set()
+            excess = set()
+            forced = set()
+            boundary = set()
+            if len(strong) >= self.n_big:
+                # сильных кандидатов достаточно: ровно top-n_big по оценке
+                selected = set(strong[:self.n_big])
+                excess = set(strong[self.n_big:])
+            else:
+                # все сильные входят; дефицит объясняем окклюдерами, а если их
+                # не хватает — добираем видимую пограничную границу с флагом
+                selected = set(strong)
+                deficit = self.n_big - len(strong)
+                unknown_occ = [k for k in others if k not in selected and occ[k]]
+                remain = deficit - len(unknown_occ)
+                if remain > 0:
+                    pool = [k for k in others if k not in selected
+                            and not occ[k] and score[k] >= self.BIG_PROMOTE_MIN]
+                    pool.sort(key=rank_key, reverse=True)
+                    forced = set(pool[:min(remain, len(pool))])
+                    selected |= forced
+                    alt_pool = [k for k in others if k not in selected and not occ[k]]
+                    alt_pool.sort(key=rank_key, reverse=True)
+                    boundary = set(alt_pool[:min(remain, len(alt_pool))])
+            # Остаточный дефицит, который не объяснить даже всеми закрытыми
+            # слотами: флагуем ближайшую видимую границу (сильнейшие OTHER).
+            shortfall = self.n_big - len(selected)
+            if shortfall > 0:
+                unknown_occ = [k for k in others if k not in selected and occ[k]]
+                unexplained = shortfall - len(unknown_occ)
+                if unexplained > 0:
+                    pool = [k for k in others if k not in selected and not occ[k]]
+                    pool.sort(key=rank_key, reverse=True)
+                    boundary |= set(pool[:min(unexplained, len(pool))])
+            # Порог уверенности — по фактическому разрыву в золоте (между
+            # сильными BIG и остальными); спорная граница количества дополнительно
+            # режется флагами excess/forced/boundary ниже.
+            thr = self._big_threshold(g[others])
+        else:
+            # количество неизвестно — прежняя эвристика по разрыву в золоте
+            thr = self._big_threshold(g[others])
+            selected = {k for k in others if g[k] >= thr}
+            excess = forced = boundary = set()
+
         nsamp = min(1.0, self.frames / 12.0)
         for k in range(N_SLOTS):
             vis = 0.5 + 0.5 * self.clean[k]
@@ -751,7 +825,7 @@ class LootAccumulator:
                     c = min(c, OCCLUDED_CONF)
                 conf[k] = float(c)
                 continue
-            labels[k] = BIG if g[k] >= thr else OTHER
+            labels[k] = BIG if k in selected else OTHER
             ratio = abs(np.log(max(g[k], 1e-3) / thr)) / np.log(1.5)
             # медиана за весь показ говорит другое — слот долго был закрыт
             agree = 1.0 if (self.full_gold[k] >= thr) == (g[k] >= thr) else 0.55
@@ -764,24 +838,11 @@ class LootAccumulator:
                 c = min(c, 0.35)
             if heart_missing and labels[k] != BIG:
                 c = min(c, 0.35)
+            if k in excess or k in forced or k in boundary:
+                # спорная граница количества: сильный кандидат не влез в top-n,
+                # добор по дефициту или соседняя граница — не уверены
+                c = min(c, 0.35)
             conf[k] = float(c)
-        # Приоритет количества (12 больших мешков): если видимых BIG меньше
-        # ожидаемого и закрытые слоты не объясняют всю нехватку, слабейшие
-        # открытые OTHER-слоты помечаем низкой уверенностью.
-        if self.n_big:
-            visible_big = sum(1 for k in range(N_SLOTS)
-                              if labels[k] == BIG and not occ[k])
-            deficit = self.n_big - visible_big
-            if deficit > 0:
-                explained = sum(1 for k in range(N_SLOTS)
-                                if occ[k] and labels[k] != BIG)
-                remain = deficit - explained
-                if remain > 0:
-                    pool = [k for k in range(N_SLOTS)
-                            if not occ[k] and labels[k] != BIG and k != heart]
-                    pool.sort(key=lambda k: (conf[k], float(g[k])))
-                    for k in pool[:remain]:
-                        conf[k] = min(conf[k], 0.35)
         known = sum(1 for v in labels if v != UNKNOWN)
         return labels, known / N_SLOTS, conf
 

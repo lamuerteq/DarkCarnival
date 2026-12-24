@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dark Carnival — See the boxes. Pick the right one.</title>
+<meta name="description" content="Screen-vision tracker and ESP overlay for Dota 2's box mini-game. Single EXE, no memory reading, no injections.">
+<style>
+:root{--bg:#0a0a14;--card:#121225;--line:#23234a;--fg:#f3f9ff;--muted:#9aa7c7;--cyan:#00ffff;--mag:#ff00ff;--rose:#ff4d6d;--gold:#f5c542}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "Segoe UI",Inter,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;background:
+ linear-gradient(rgba(0,255,255,.045) 1px,transparent 1px) 0 0/48px 48px,
+ linear-gradient(90deg,rgba(255,0,255,.035) 1px,transparent 1px) 0 0/48px 48px,
+ radial-gradient(900px 480px at 85% 0%,rgba(0,255,255,.10),transparent 65%),
+ radial-gradient(700px 420px at 10% 15%,rgba(255,0,255,.08),transparent 65%)}
+header,main,footer{position:relative;z-index:1;max-width:1120px;margin:0 auto;padding:0 24px}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+.mono{font-family:Consolas,"Cascadia Mono",monospace;letter-spacing:.14em;text-transform:uppercase}
+.nav{display:flex;align-items:center;justify-content:space-between;padding:22px 0;gap:16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.12em}
+.logo{width:34px;height:34px;border:1px solid var(--cyan);border-radius:9px;display:grid;place-items:center;color:var(--cyan);box-shadow:0 0 18px rgba(0,255,255,.25)}
+.nav nav a{color:var(--muted);font-size:14px;margin-left:10px}
+.hero{display:grid;grid-template-columns:1.08fr .92fr;gap:42px;align-items:center;padding:54px 0 36px}
+.eyebrow{color:var(--cyan);font-size:12px;margin-bottom:14px}
+h1{font-size:clamp(42px,6.4vw,78px);line-height:.98;letter-spacing:.02em;margin:0 0 18px;font-weight:900}
+h1 span{color:var(--cyan);text-shadow:0 0 26px rgba(0,255,255,.35)}
+.lead{font-size:19px;color:#c8d4ea;max-width:560px;margin:0 0 8px}
+.sub{color:var(--muted);max-width:560px;margin:0 0 26px}
+.btns{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-block;padding:13px 20px;border-radius:10px;font-weight:700;border:1px solid var(--cyan)}
+.btn.primary{background:var(--cyan);color:#041016;box-shadow:0 0 24px rgba(0,255,255,.28)}
+.btn.ghost{color:var(--fg);border-color:rgba(255,0,255,.7);box-shadow:0 0 22px rgba(255,0,255,.14)}
+.btn:hover{text-decoration:none;box-shadow:0 0 30px rgba(0,255,255,.45)}
+.hero-art{position:relative;min-height:330px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(160deg,#111129,#0a0a18);overflow:hidden;display:grid;place-items:center}
+.hero-art::before{content:"";position:absolute;inset:0;background:radial-gradient(320px 180px at 75% 15%,rgba(255,0,255,.16),transparent 70%),radial-gradient(300px 200px at 15% 85%,rgba(0,255,255,.14),transparent 70%)}
+.mock{position:relative;width:min(82%,320px);display:grid;grid-template-columns:repeat(6,1fr);gap:6px;padding:16px;border:1px solid rgba(0,255,255,.28);border-radius:12px;background:rgba(10,10,24,.62)}
+.mock i{aspect-ratio:1;border:1px solid rgba(0,255,255,.22);border-radius:5px;display:block}
+.mock i.h{border-color:var(--rose);box-shadow:0 0 12px rgba(255,77,109,.45)}
+.mock i.b{border-color:var(--gold);box-shadow:0 0 10px rgba(245,197,66,.28)}
+section{padding:52px 0}
+.kicker{color:var(--mag);font-size:12px;margin-bottom:8px}
+h2{font-size:clamp(26px,3.4vw,38px);margin:0 0 10px}
+.intro{color:var(--muted);max-width:720px;margin:0 0 26px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.feature{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.feature .ico{width:34px;height:34px;border-radius:9px;border:1px solid rgba(0,255,255,.5);display:grid;place-items:center;color:var(--cyan);margin-bottom:12px;font-size:17px}
+.feature h3{margin:0 0 6px;font-size:16px}
+.feature p{margin:0;color:var(--muted);font-size:14px}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.mode{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.mode .art{height:150px;border-radius:10px;border:1px solid var(--line);background:#0b0b19;margin-bottom:14px;display:grid;place-items:center;overflow:hidden}
+.mode h3{margin:0 0 6px;font-size:16px;color:var(--cyan)}
+.mode p{margin:0;color:var(--muted);font-size:14px}
+.esp-mock{display:grid;grid-template-columns:repeat(4,34px);gap:8px}
+.esp-mock i{width:34px;height:34px;border:2px solid #8f5cff;border-radius:4px;display:block}
+.esp-mock i.h{border-color:var(--rose)}.esp-mock i.b{border-color:var(--gold)}
+.win-mock{width:78%;display:grid;grid-template-columns:repeat(6,1fr);gap:3px}
+.win-mock i{aspect-ratio:1;background:#201333;border-radius:3px;display:block}
+.win-mock i.h{background:#5a1e32;outline:2px solid var(--rose)}.win-mock i.b{background:#4b3b18;outline:2px solid var(--gold)}
+.grid-mock{display:grid;grid-template-columns:repeat(3,44px);gap:8px}
+.grid-mock i{height:34px;border-radius:6px;background:#201333;border:1px solid var(--line);position:relative;display:block}
+.grid-mock i.h{background:#3a1828;border-color:var(--rose)}.grid-mock i.b{background:#3a3018;border-color:var(--gold)}
+.flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:12px;align-items:stretch}
+.step{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;text-align:center}
+.step b{display:block;color:var(--cyan);font:12px Consolas,monospace;letter-spacing:.14em;margin-bottom:8px}
+.step p{margin:0;color:var(--muted);font-size:14px}
+.arrow{display:grid;place-items:center;color:var(--mag);font-size:22px}
+.steps{counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:0;margin:0}
+.steps li{list-style:none;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;counter-increment:s}
+.steps li::before{content:"0" counter(s);font:700 12px Consolas,monospace;color:var(--mag);letter-spacing:.14em;display:block;margin-bottom:8px}
+.steps p{margin:0;color:var(--muted);font-size:14px}
+.steps strong{color:var(--fg);display:block;margin-bottom:4px;font-size:15px}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 18px;margin-bottom:10px}
+details summary{cursor:pointer;font-weight:600;color:var(--fg)}
+details p{color:var(--muted);margin:10px 0 0;font-size:14px}
+footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 42px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted);margin:0 6px 6px 0}
+.real-shot{display:block;width:100%;max-width:680px;margin:0 auto;border-radius:10px;border:1px solid var(--line)}
+@media(max-width:900px){.hero{grid-template-columns:1fr;padding-top:30px}.grid4{grid-template-columns:repeat(2,1fr)}.modes{grid-template-columns:1fr}.flow{grid-template-columns:1fr}.arrow{transform:rotate(90deg);padding:2px 0}.steps{grid-template-columns:1fr}}
+@media(max-width:560px){.grid4{grid-template-columns:1fr}.nav nav{display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <div class="nav">
+    <div class="brand"><span class="logo">◆</span> DARK CARNIVAL</div>
+    <nav aria-label="Main navigation">
+      <a href="#features">Features</a><a href="#modes">Modes</a><a href="#safety">Safety</a><a href="#quick-start">Quick Start</a><a href="#faq">FAQ</a>
+    </nav>
+  </div>
+  <div class="hero">
+    <div>
+      <div class="eyebrow mono">Dota 2 · Box Mini-game · Windows</div>
+      <h1>DARK <span>CARNIVAL</span></h1>
+      <p class="lead">See the boxes. Pick the right one.</p>
+      <p class="sub">Screen-vision tracker and ESP overlay for Dota 2's box mini-game. It reads pixels only — no memory reading, no injections. One self-contained EXE.</p>
+      <div class="btns">
+        <a class="btn primary" href="https://github.com/lamuerteq/DarkCarnival/releases/latest">⬇ Download for Windows</a>
+        <a class="btn ghost" href="https://github.com/lamuerteq/DarkCarnival">View on GitHub</a>
+      </div>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <div class="mock">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i class="b"></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i class="h"></i><i></i>
+        <i></i><i></i><i class="b"></i><i></i><i></i><i></i>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section id="features">
+    <div class="kicker mono">Why Dark Carnival</div>
+    <h2>Built to be safe, simple and useful</h2>
+    <p class="intro">A focused tool for one job: remember the reveal, follow 7 shuffle waves and show the boxes worth opening — without touching the game process.</p>
+    <div class="grid4">
+      <div class="feature"><div class="ico">🛡</div><h3>No memory reading</h3><p>Screen pixels only. No process memory access, no DLL injection, no auto-clicks, no key sending.</p></div>
+      <div class="feature"><div class="ico">📦</div><h3>Single .exe</h3><p>One self-contained file for Windows x64. Python, OpenCV, Tk and capture backends are already inside.</p></div>
+      <div class="feature"><div class="ico">🔄</div><h3>Auto-update check</h3><p>Each launch silently checks GitHub Releases and shows a notice with a link when a newer version exists.</p></div>
+      <div class="feature"><div class="ico">🪟</div><h3>Window / ESP modes</h3><p>A compact 4×6 grid window, an in-game ESP overlay, or both — switch with menu 3.</p></div>
+    </div>
+  </section>
+
+  <section id="modes">
+    <div class="kicker mono">Modes</div>
+    <h2>See the answer the way you like</h2>
+    <p class="intro">Russian and English Dota 2 UI supported. Confidence is shown as percentages and colour bars — green ≥80%, gold ≥60%, red / ? below 60%.</p>
+    <div class="modes">
+      <div class="mode">
+        <div class="art" aria-hidden="true"><div class="esp-mock"><i class="h"></i><i></i><i class="b"></i><i></i><i></i><i class="b"></i><i></i><i></i></div></div>
+        <h3>ESP overlay</h3><p>Heart and 500 gold markers drawn right on the boxes, numbered top-3 badges, ? for low confidence, opened boxes crossed out. Follows the camera, hides when no boxes are visible.</p>
+      </div>
+      <div class="mode">
+        <div class="art" aria-hidden="true"><div class="win-mock"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="b"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="h"></i><i></i><i></i><i></i><i class="b"></i><i></i><i></i><i></i></div></div>
+        <h3>Window mode</h3><p>A separate dark 4×6 grid window next to the game: top-3 picks with percentages, per-slot confidence bars, opened-box marks and a short stats line. Draggable.</p>
+      </div>
+      <div class="mode">
+        <div class="art" aria-hidden="true"><div class="grid-mock"><i class="h"></i><i></i><i class="b"></i><i></i><i></i><i></i><i class="b"></i><i></i><i></i></div></div>
+        <h3>Grid 4×6</h3><p>Green, gold and red confidence bars with percentages, pick badges 1 / 2 / 3 and crossed-out opened boxes — the whole answer at a glance.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="safety">
+    <div class="kicker mono">Safety / Transparency</div>
+    <h2>Pixels in. Overlay out.</h2>
+    <p class="intro">No memory reading, no injections, no input automation. The optional mouse lock is limited to your own mouse during reveal/shuffle, released by F8, max 30 seconds.</p>
+    <div class="flow">
+      <div class="step"><b>01 · Screen capture</b><p>Dota 2 client area pixels, only while Dota 2 is the foreground window.</p></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>02 · Analysis</b><p>4×6 grid, loot reveal, 7 shuffle waves and confidence — all on your PC.</p></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>03 · Overlay</b><p>Grid window or click-through ESP overlay showing heart and 500 gold picks.</p></div>
+    </div>
+  </section>
+
+  <section id="quick-start">
+    <div class="kicker mono">Quick Start</div>
+    <h2>Three steps, no Python needed</h2>
+    <ol class="steps">
+      <li><strong>Download the EXE</strong><p>Get <code>DarkCarnival.exe</code> from Releases and run it. No installs, no Python.</p></li>
+      <li><strong>Set Dota 2 to Borderless Window</strong><p>Windowed or Borderless Window works; exclusive fullscreen is not supported for ESP.</p></li>
+      <li><strong>Press 1 and play</strong><p>Minimize the console. F8 — release mouse / pause. Esc in console or Ctrl+C — exit. After a game it keeps waiting for the next one.</p></li>
+    </ol>
+  </section>
+
+  <section id="faq">
+    <div class="kicker mono">FAQ</div>
+    <h2>Common questions</h2>
+    <details open><summary>Antivirus or SmartScreen warns about the EXE — is it a virus?</summary><p>No. It is an unsigned PyInstaller one-file build; such tools often trigger heuristic warnings. Download only from the official Releases page and add an exclusion if needed.</p></details>
+    <details><summary>I don't see the overlay or grid window.</summary><p>Make sure Dota 2 is in Borderless Window/Windowed mode and focused. Press 3 in the menu to switch Window → ESP → Both. The grid window is draggable if it covers boxes.</p></details>
+    <details><summary>Will it work on a new arena or with a moved camera?</summary><p>The tracker auto-calibrates a new arena when the default 4×6 grid doesn't see loot. Waves overlapped by camera panning and continuous camera movement are a known limitation — slots are honestly marked with ?.</p></details>
+    <details><summary>How do updates work?</summary><p>On launch the app silently checks GitHub Releases; if a newer version exists, a yellow notice with a link appears. Download the new EXE and replace the old one — settings live in %APPDATA%\DarkCarnival\config.json.</p></details>
+    <details><summary>Is it safe? Does it read memory or inject into Dota?</summary><p>No memory reading, no DLL injection, no auto-clicks or key sending. The only input-related action is an optional lock of your own mouse during reveal/shuffle (F8 releases it, max 30 s, watchdog-protected).</p></details>
+    <details><summary>Why do some slots show "?"?</summary><p>Heroes, banners and effects can cover boxes. When confidence is low the slot is marked ? instead of guessing — check it yourself.</p></details>
+    <details><summary>After a game it seems to stop — do I press 1 again?</summary><p>No. Since v1.3.1 it returns to background waiting automatically. Esc inside Dota does not stop it; exit with Esc while the console/grid is focused, Ctrl+C, or closing the grid window.</p></details>
+  </section>
+</main>
+
+<footer>
+  <div>MIT © 2026 muerte · Not affiliated with Valve<br><span class="tag">Windows 10/11</span><span class="tag">Python 3.10+ (source)</span><span class="tag">RU / EN UI</span></div>
+  <div><a href="https://github.com/lamuerteq/DarkCarnival">GitHub</a> · <a href="https://github.com/lamuerteq/DarkCarnival/releases">Releases</a> · <a href="https://github.com/lamuerteq/DarkCarnival/blob/main/README.md">README</a></div>
+</footer>
+</body>
+</html>

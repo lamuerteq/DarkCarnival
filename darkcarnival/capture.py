@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from typing import Any, Callable
 
 import numpy as np
 
@@ -18,7 +19,7 @@ _COM_NOISE = 0
 _prev_unraisable = sys.unraisablehook
 
 
-def _unraisable(u):
+def _unraisable(u: Any) -> None:
     global _COM_NOISE
     obj = getattr(u, 'object', None)
     where = f"{getattr(obj, '__qualname__', '')} {obj!r} {getattr(u, 'err_msg', '') or ''}"
@@ -47,17 +48,17 @@ PREFERRED = 'auto'        # 'auto' | 'bettercam' | 'mss' (ставит main из
 NO_FRAME_SWITCH_S = 2.0   # bettercam молчит дольше — переходим на mss
 
 
-def _use_bettercam():
+def _use_bettercam() -> bool:
     return _HAS_BETTERCAM and PREFERRED in ('auto', 'bettercam')
 
 
-def backend_name():
+def backend_name() -> str:
     if _use_bettercam():
         return 'bettercam' + (' (запасной mss)' if _HAS_MSS else '')
     return 'mss' if _HAS_MSS else 'нет'
 
 
-def screen_size():
+def screen_size() -> tuple[int, int]:
     try:
         import ctypes
         u = ctypes.windll.user32
@@ -70,7 +71,7 @@ GA_ROOT = 2
 _USER32 = None
 
 
-def _user32():
+def _user32() -> Any:
     """user32 с явными типами (64-бит: HWND — указатель c_void_p, а не int32)."""
     global _USER32
     if _USER32 is None:
@@ -91,7 +92,7 @@ def _user32():
     return _USER32
 
 
-def _as_hwnd(hwnd):
+def _as_hwnd(hwnd: Any) -> int | None:
     """Приводит дескриптор к положительному int; None/мусор -> None."""
     try:
         h = int(hwnd)
@@ -100,12 +101,12 @@ def _as_hwnd(hwnd):
     return h if h > 0 else None
 
 
-def _window_state_ok(u, h) -> bool:
+def _window_state_ok(u: Any, h: int) -> bool:
     """Окно h существует, видимо и не свёрнуто (без проверки фокуса)."""
     return bool(u.IsWindow(h) and u.IsWindowVisible(h) and not u.IsIconic(h))
 
 
-def window_present(hwnd) -> bool:
+def window_present(hwnd: Any) -> bool:
     """Окно ещё есть, оно видимо и не свёрнуто. Фокус не проверяется.
 
     None или любая ошибка -> False; вне Windows -> True (кроме None).
@@ -123,7 +124,7 @@ def window_present(hwnd) -> bool:
         return False
 
 
-def window_active(hwnd) -> bool:
+def window_active(hwnd: Any) -> bool:
     """True, только если окно hwnd существует, видимо, не свёрнуто и активно:
     окно переднего плана принадлежит тому же корневому окну (GetAncestor GA_ROOT).
 
@@ -153,7 +154,7 @@ def window_active(hwnd) -> bool:
         return False
 
 
-def find_game_window(title_part: str = 'Dota 2'):
+def find_game_window(title_part: str = 'Dota 2') -> tuple[int, int, int, int, int] | None:
     """Ищет окно игры по точному заголовку (без учёта регистра и крайних пробелов).
     Возвращает (hwnd, left, top, width, height) клиентской области.
 
@@ -173,7 +174,7 @@ def find_game_window(title_part: str = 'Dota 2'):
         return None
     found = []
 
-    def cb(hwnd, _):
+    def cb(hwnd: Any, _: Any) -> bool:
         try:
             if not win32gui.IsWindowVisible(hwnd):
                 return True
@@ -219,7 +220,7 @@ def _exact_title_window_exists(needle: str) -> bool:
         return False
     found = []
 
-    def cb(hwnd, _):
+    def cb(hwnd: Any, _: Any) -> bool:
         try:
             t = win32gui.GetWindowText(hwnd) or ''
             if t.strip().lower() == needle:
@@ -295,7 +296,12 @@ def game_presence(title_part: str = 'Dota 2') -> str:
 class ScreenCapture:
     """Потоковый захват области экрана с доступом к последнему кадру."""
 
-    def __init__(self, region, fps=60):
+    region: tuple[int, int, int, int]
+    fps: int
+    error: str | None
+    backend: str | None
+
+    def __init__(self, region: tuple[int, int, int, int], fps: int = 60) -> None:
         self.region = region  # (left, top, width, height)
         self.fps = max(5, min(int(fps), 240))
         self._frame = None
@@ -310,21 +316,21 @@ class ScreenCapture:
         self.error = None
         self.backend = None
 
-    def _loop_context(self):
+    def _loop_context(self) -> tuple[int, threading.Event]:
         """(generation, stop) для этого потока или текущего поколения."""
         stop = getattr(self._tls, 'stop', None)
         if stop is None:
             return self._generation, self._stop
         return self._tls.generation, stop
 
-    def _active_stop(self):
+    def _active_stop(self) -> threading.Event:
         """Stop-event этого потока-захватчика (для новых поколений — свой)."""
         return self._loop_context()[1]
 
-    def _is_current(self, generation, stop):
+    def _is_current(self, generation: int, stop: threading.Event) -> bool:
         return generation == self._generation and stop is self._stop
 
-    def _commit_frame(self, generation, stop, img, ts):
+    def _commit_frame(self, generation: int, stop: threading.Event, img: np.ndarray, ts: float) -> bool:
         with self._lock:
             if not self._is_current(generation, stop):
                 return False
@@ -333,18 +339,18 @@ class ScreenCapture:
             self._seq += 1
             return True
 
-    def _set_error(self, generation, stop, msg):
+    def _set_error(self, generation: int, stop: threading.Event, msg: str) -> None:
         with self._lock:
             if self._is_current(generation, stop):
                 self.error = msg
 
-    def _set_backend(self, generation, stop, name):
+    def _set_backend(self, generation: int, stop: threading.Event, name: str) -> None:
         with self._lock:
             if self._is_current(generation, stop):
                 self.backend = name
 
     # ------------------------------------------------------------------
-    def _loop_bettercam(self):
+    def _loop_bettercam(self) -> None:
         import bettercam
         generation, stop = self._loop_context()
         left, top, w, h = self.region
@@ -390,13 +396,13 @@ class ScreenCapture:
                 self._drop_cam(cam)
 
     @staticmethod
-    def _drop_cam(cam):
+    def _drop_cam(cam: Any) -> None:
         try:
             cam.release()
         except Exception:
             pass
 
-    def _loop_mss(self):
+    def _loop_mss(self) -> None:
         import mss
         generation, stop = self._loop_context()
         left, top, w, h = self.region
@@ -431,8 +437,8 @@ class ScreenCapture:
             return False
 
     @staticmethod
-    def _make_runner(owner, generation, stop_event, target):
-        def _run():
+    def _make_runner(owner: ScreenCapture, generation: int, stop_event: threading.Event, target: Callable[[], None]) -> Callable[[], None]:
+        def _run() -> None:
             owner._tls.generation = generation
             owner._tls.stop = stop_event
             try:
@@ -442,7 +448,7 @@ class ScreenCapture:
                 owner._tls.stop = None
         return _run
 
-    def start(self):
+    def start(self) -> ScreenCapture:
         with self._start_lock:
             thread = self._thread
             if thread is not None and not self._stop.is_set():
@@ -484,19 +490,19 @@ class ScreenCapture:
             new_thread.start()
             return self
 
-    def latest_with_seq(self):
+    def latest_with_seq(self) -> tuple[np.ndarray | None, int, float]:
         """(кадр, номер, время начала захвата perf_counter). Кадр не копируем: поток захвата
         каждый раз создаёт новый массив и старый не меняет."""
         with self._lock:
             return (None, -1, 0.0) if self._frame is None else (self._frame, self._seq, self._ts)
 
-    def stop(self):
+    def stop(self) -> None:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=1.5)
 
 
-def grab_once(region):
+def grab_once(region: tuple[int, int, int, int]) -> np.ndarray:
     """Один кадр (для калибровки)."""
     if _use_bettercam():
         import bettercam

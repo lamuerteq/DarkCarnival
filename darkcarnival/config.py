@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Any, Mapping
 
 from . import vision
 
@@ -13,7 +14,7 @@ OLD_APP_NAME = 'DarkCarnaval'
 CONFIG_NAME = 'config.json'
 
 
-def default_config():
+def default_config() -> dict[str, Any]:
     return {
         'version': 3,
         'window_title': 'Dota 2',
@@ -49,7 +50,7 @@ AFTER_GAME_MODES = ('wait', 'exit', 'menu')
 DEFAULT_AFTER_GAME = 'wait'
 
 
-def _after_game_mode(cfg):
+def _after_game_mode(cfg: Mapping[str, Any] | None) -> str:
     """Режим после игры из конфига; неизвестный/отсутствующий -> 'wait'.
 
     'wait' — после игры снова ждать следующую мини-игру (поведение по
@@ -65,7 +66,7 @@ def _after_game_mode(cfg):
     return mode if mode in AFTER_GAME_MODES else DEFAULT_AFTER_GAME
 
 
-def _display_mode(cfg):
+def _display_mode(cfg: Mapping[str, Any] | None) -> str:
     """Режим отображения из конфига; неизвестный/отсутствующий -> 'both'."""
     try:
         mode = cfg.get('display_mode') if cfg is not None else None
@@ -74,14 +75,14 @@ def _display_mode(cfg):
     return mode if mode in DISPLAY_MODES else DEFAULT_DISPLAY_MODE
 
 
-def _display_mode_label(mode):
+def _display_mode_label(mode: Any) -> str:
     """Человекочитаемая подпись режима отображения (неизвестный -> как 'both')."""
     if mode not in DISPLAY_MODE_LABELS:
         mode = DEFAULT_DISPLAY_MODE
     return DISPLAY_MODE_LABELS[mode]
 
 
-def _cycle_display_mode(cfg):
+def _cycle_display_mode(cfg: dict[str, Any]) -> str:
     """Переключить режим по кругу: window -> overlay -> both -> window.
 
     Мутирует cfg['display_mode'] и возвращает новый режим.
@@ -92,7 +93,7 @@ def _cycle_display_mode(cfg):
     return nxt
 
 
-def _user_data_dir(app_name):
+def _user_data_dir(app_name: str) -> str:
     """Папка пользовательских данных для указанного имени приложения."""
     if os.name == 'nt':
         appdata = os.environ.get('APPDATA')
@@ -107,22 +108,22 @@ def _user_data_dir(app_name):
     return os.path.join(base, app_name)
 
 
-def data_dir():
+def data_dir() -> str:
     """Папка пользовательских данных DarkCarnival (вне папки программы)."""
     return _user_data_dir(APP_NAME)
 
 
-def old_data_dir():
+def old_data_dir() -> str:
     """Прежняя папка пользовательских данных (до переименования в v1.2.4)."""
     return _user_data_dir(OLD_APP_NAME)
 
 
-def config_path(base_dir=None):
+def config_path(base_dir: str | None = None) -> str:
     """Путь к config.json в пользовательской папке (base_dir игнорируется)."""
     return os.path.join(data_dir(), CONFIG_NAME)
 
 
-def _read_config(path):
+def _read_config(path: str) -> dict[str, Any] | None:
     """Прочитать config.json; при ошибке или не-словаре вернуть None."""
     try:
         with open(path, 'r', encoding='utf-8') as f:
@@ -132,7 +133,7 @@ def _read_config(path):
     return data if isinstance(data, dict) else None
 
 
-def _apply_loaded(cfg, data):
+def _apply_loaded(cfg: dict[str, Any], data: Mapping[str, Any]) -> None:
     """Применить прочитанные данные к cfg: фильтр ключей и миграция версий."""
     for k in cfg:
         if k in data and k != 'version':
@@ -149,7 +150,7 @@ def _apply_loaded(cfg, data):
             cfg['max_mouse_lock_s'] = 30.0
 
 
-def load(base_dir=None):
+def load(base_dir: str | None = None) -> dict[str, Any]:
     cfg = default_config()
     p = config_path(base_dir)
     if os.path.exists(p):
@@ -177,7 +178,7 @@ def load(base_dir=None):
     return cfg
 
 
-def save(base_dir, cfg):
+def save(base_dir: str | None, cfg: Mapping[str, Any]) -> None:
     p = config_path(base_dir)
     os.makedirs(data_dir(), exist_ok=True)
     tmp = p + '.tmp'

@@ -23,6 +23,7 @@ import math
 import sys
 import time
 import tkinter as tk
+from typing import Any, Iterable, Mapping
 
 IS_WIN = sys.platform.startswith('win')
 
@@ -124,12 +125,12 @@ if IS_WIN:
 
 
 # --- Win32-обёртки (все безопасны на не-Windows и при ошибках) ---------------
-def _ex_style_flags(base=0):
+def _ex_style_flags(base: int = 0) -> int:
     """Расширенные стили окна: layered + click-through + no-activate + toolwindow."""
     return int(base) | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
 
 
-def _hwnd_of(win):
+def _hwnd_of(win: Any) -> int | None:
     """HWND верхнего уровня для Tk-окна (или None)."""
     if not _W32:
         return None
@@ -141,7 +142,7 @@ def _hwnd_of(win):
         return None
 
 
-def _apply_ex_style(hwnd):
+def _apply_ex_style(hwnd: int | None) -> int:
     """Добавить расширенные стили и вернуть итоговый ex-style (0 при ошибке)."""
     if not _W32 or not hwnd:
         return 0
@@ -155,7 +156,7 @@ def _apply_ex_style(hwnd):
         return 0
 
 
-def _exclude_from_capture(hwnd):
+def _exclude_from_capture(hwnd: int | None) -> bool:
     """Исключить окно из захвата экрана; True при успехе."""
     if not _W32 or not hwnd:
         return False
@@ -170,7 +171,7 @@ def _exclude_from_capture(hwnd):
         return False
 
 
-def _set_pos(hwnd, left, top, width, height, flags, insert_after=HWND_TOPMOST):
+def _set_pos(hwnd: int | None, left: float, top: float, width: float, height: float, flags: int, insert_after: int = HWND_TOPMOST) -> bool:
     """SetWindowPos с 64-битным HWND; False при ошибке."""
     if not _W32 or not hwnd:
         return False
@@ -183,7 +184,7 @@ def _set_pos(hwnd, left, top, width, height, flags, insert_after=HWND_TOPMOST):
         return False
 
 
-def _show_no_activate(hwnd):
+def _show_no_activate(hwnd: int | None) -> bool:
     if not _W32 or not hwnd:
         return False
     try:
@@ -193,7 +194,7 @@ def _show_no_activate(hwnd):
 
 
 # --- чистые помощники (тестируются без Tk) -----------------------------------
-def _clamp_conf(conf):
+def _clamp_conf(conf: Any) -> float | None:
     """Уверенность как float 0..1; None для отсутствующего/битого значения."""
     if conf is None:
         return None
@@ -206,7 +207,7 @@ def _clamp_conf(conf):
     return min(1.0, max(0.0, v))
 
 
-def conf_color(conf):
+def conf_color(conf: Any) -> str:
     """Цвет индикатора уверенности: зелёный >= 0.80, золотой >= 0.60, иначе красный."""
     c = _clamp_conf(conf)
     if c is None:
@@ -218,7 +219,7 @@ def conf_color(conf):
     return CONF_RED
 
 
-def conf_text(conf):
+def conf_text(conf: Any) -> str:
     """Уверенность в процентах: 0.94 -> '94%'; для некорректного значения '?'."""
     c = _clamp_conf(conf)
     if c is None:
@@ -226,7 +227,7 @@ def conf_text(conf):
     return f'{int(round(c * 100))}%'
 
 
-def conf_key(conf):
+def conf_key(conf: Any) -> tuple[float, str] | None:
     """Ключ кэша для уверенности: реагирует на смену процента или цвета."""
     c = _clamp_conf(conf)
     if c is None:
@@ -234,7 +235,7 @@ def conf_key(conf):
     return (round(c, 2), conf_color(c))
 
 
-def _view(res):
+def _view(res: Any) -> tuple[list[Any], list[Any], str]:
     """Повторяет ui.view(res): (labels, picks, mode)."""
     if getattr(res, 'phase', None) == REVEAL:
         preview = getattr(res, 'preview', None)
@@ -250,7 +251,7 @@ def _view(res):
     return [], [], 'hidden'
 
 
-def marker_specs(res, tracker_state):
+def marker_specs(res: Any, tracker_state: Any) -> list[dict[str, Any]]:
     """Спеки маркеров для видимых ящиков (чистая функция, без Tk).
 
     Каждый элемент — dict: slot, x, y, half, color, width, text, pick,
@@ -369,7 +370,7 @@ def marker_specs(res, tracker_state):
     return specs
 
 
-def draw_markers(cv, specs):
+def draw_markers(cv: Any, specs: Iterable[Mapping[str, Any]] | None) -> int:
     """Нарисовать маркеры на tk.Canvas (или совместимом объекте).
 
     Возвращает число нарисованных рамок. Цвет-ключ KEY не используется.
@@ -509,9 +510,19 @@ def draw_markers(cv, specs):
 class OverlayWindow:
     """Прозрачное click-through окно поверх клиентской области игры."""
 
+    win: tk.Toplevel
+    cv: tk.Canvas
+    hwnd: int | None
+    ex_style: int
+    hidden_from_capture: bool
+    _destroyed: bool
+    _region: tuple[int, int, int, int] | None
+    _visible: bool
+    _render_key: Any
+
     _ex_style_flags = staticmethod(_ex_style_flags)
 
-    def __init__(self, master, title='Dark Carnival — ESP'):
+    def __init__(self, master: Any, title: str = 'Dark Carnival — ESP') -> None:
         self.win = tk.Toplevel(master)
         self.win.withdraw()          # сразу скрыто, без мигания при старте
         self.win.title(title)
@@ -545,7 +556,7 @@ class OverlayWindow:
         self._apply_styles()
 
     # --- Win32-стили ----------------------------------------------------------
-    def _apply_styles(self):
+    def _apply_styles(self) -> bool:
         """Применить ex-стили и исключение из захвата (True, если стили стоят)."""
         if not IS_WIN or self._destroyed:
             return False
@@ -560,7 +571,7 @@ class OverlayWindow:
         return bool(style) and (style & need) == need
 
     # --- геометрия --------------------------------------------------------------
-    def place_region(self, region):
+    def place_region(self, region: tuple[float, float, float, float]) -> bool:
         """Поместить оверлей ровно на клиентскую область (left, top, width, height)."""
         if self._destroyed:
             return False
@@ -593,7 +604,7 @@ class OverlayWindow:
             return False
 
     # --- видимость ---------------------------------------------------------------
-    def show(self):
+    def show(self) -> bool:
         """Показать окно, не забирая фокус, и поднять поверх игры."""
         if self._destroyed:
             return False
@@ -626,7 +637,7 @@ class OverlayWindow:
             return False
         return True
 
-    def hide(self):
+    def hide(self) -> None:
         self._visible = False
         self._render_key = None      # после показа окно должно перерисоваться заново
         if self._destroyed:
@@ -636,7 +647,7 @@ class OverlayWindow:
         except Exception:
             pass
 
-    def destroy(self):
+    def destroy(self) -> None:
         self._visible = False
         self._destroyed = True
         self._render_key = None
@@ -645,7 +656,7 @@ class OverlayWindow:
         except Exception:
             pass
 
-    def _keep_on_top(self):
+    def _keep_on_top(self) -> bool:
         """Не чаще ~0.5 с переподнимать окно поверх игры без активации."""
         if getattr(self, '_destroyed', False):
             return False
@@ -665,7 +676,7 @@ class OverlayWindow:
         return False
 
     # --- отрисовка ---------------------------------------------------------------
-    def render(self, res, tracker_state, paused=False, extra=''):
+    def render(self, res: Any, tracker_state: Any, paused: bool = False, extra: str | None = '') -> bool:
         """Перерисовать маркеры. True, если нарисована хотя бы одна рамка.
 
         Кэш по визуальному ключу: координаты округляются до 1 px, плюс цвета,

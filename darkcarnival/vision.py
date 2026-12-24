@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import base64
 import zlib
+from typing import Any, Mapping, Sequence
 
 COLS, ROWS = 6, 4
 N_SLOTS = COLS * ROWS
@@ -32,7 +33,7 @@ _START_TEMPLATES = (_START_GLYPHS, _EN_START_GLYPHS)
 START_SIGNAL_MIN = 0.68
 
 
-def start_signal_score(frame):
+def start_signal_score(frame: np.ndarray) -> float:
     """Best template-match score of «НАЧАЛИ» / «BEGIN» in the announcement ROI."""
     h, w = frame.shape[:2]
     roi = frame[int(130 * h / 810):int(195 * h / 810),
@@ -49,7 +50,7 @@ def start_signal_score(frame):
     return best
 
 
-def start_signal(frame):
+def start_signal(frame: np.ndarray) -> bool:
     """Recognise «НАЧАЛИ» (RU) or «BEGIN» (EN) without OCR (16:9 UI scale)."""
     return bool(start_signal_score(frame) > START_SIGNAL_MIN)
 
@@ -79,7 +80,7 @@ _CC_ALGO = getattr(cv2, 'connectedComponentsWithStatsWithAlgorithm', None)
 _CCL_FAST = getattr(cv2, 'CCL_SPAGHETTI', None)
 
 
-def _cc_with_stats(mask: np.ndarray):
+def _cc_with_stats(mask: np.ndarray) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
     """8-связная CCL со статистикой; быстрый алгоритм OpenCV, если доступен."""
     if _CC_ALGO is not None and _CCL_FAST is not None:
         try:
@@ -89,12 +90,12 @@ def _cc_with_stats(mask: np.ndarray):
     return cv2.connectedComponentsWithStats(mask, 8)
 
 
-def grid_homography(corners) -> np.ndarray:
+def grid_homography(corners: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
     src = np.float32([[0, 0], [1, 0], [0, 1], [1, 1]])
     return cv2.getPerspectiveTransform(src, np.float32(corners))
 
 
-def _apply(H, u, v):
+def _apply(H: np.ndarray, u: float, v: float) -> tuple[float, float]:
     q = H @ np.array([u, v, 1.0])
     return float(q[0] / q[2]), float(q[1] / q[2])
 
@@ -102,7 +103,19 @@ def _apply(H, u, v):
 class Grid:
     """24 слота поля для конкретного размера кадра."""
 
-    def __init__(self, corners, frame_w: int, frame_h: int):
+    corners: list[tuple[float, float]]
+    w: int
+    h: int
+    H: np.ndarray
+    slots: np.ndarray
+    row_side: np.ndarray
+    side: np.ndarray
+    roi: tuple[int, int, int, int]
+    k: float
+    small_w: int
+    small_h: int
+
+    def __init__(self, corners: Sequence[Sequence[float]], frame_w: int, frame_h: int) -> None:
         self.corners = [tuple(map(float, p)) for p in corners]
         self.w, self.h = int(frame_w), int(frame_h)
         H = grid_homography(self.corners)
@@ -126,17 +139,17 @@ class Grid:
         self.small_h = max(8, int(round((ry1 - ry0) * self.k)))
 
     # ---- перевод координат в уменьшенную карту
-    def to_small(self, pts):
+    def to_small(self, pts: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
         pts = np.asarray(pts, dtype=np.float64)
         return (pts - [self.roi[0], self.roi[1]]) * self.k
 
-    def side_at_y(self, y):
+    def side_at_y(self, y: float | np.ndarray) -> np.ndarray | float:
         """Размер крышки на высоте y (интерполяция по рядам)."""
         ys = self.slots[::COLS, 1]
         return np.interp(y, ys, self.row_side)
 
     @staticmethod
-    def from_config(cfg, frame_w, frame_h):
+    def from_config(cfg: Mapping[str, Any], frame_w: int, frame_h: int) -> Grid:
         cw = float(cfg.get('client_w') or REF_W)
         ch = float(cfg.get('client_h') or REF_H)
         sx, sy = frame_w / cw, frame_h / ch
@@ -149,7 +162,12 @@ class Grid:
 class Evidence:
     """Карта «здесь крышка ящика» одного кадра + быстрые средние по окнам."""
 
-    def __init__(self, frame: np.ndarray, grid: Grid):
+    map: np.ndarray
+    ii: np.ndarray
+    hsv: np.ndarray
+    grid: Grid
+
+    def __init__(self, frame: np.ndarray, grid: Grid) -> None:
         x0, y0, x1, y1 = grid.roi
         roi = frame[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
@@ -166,7 +184,7 @@ class Evidence:
         self.grid = grid
 
     @staticmethod
-    def _box_indices(pts_small: np.ndarray, half: np.ndarray, w: int, h: int):
+    def _box_indices(pts_small: np.ndarray, half: np.ndarray, w: int, h: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Индексы интегральной карты для окон box_mean (не зависят от кадра)."""
         p = np.asarray(pts_small, dtype=np.float64).reshape(-1, 2)
         hh = np.maximum(1.0, np.asarray(half, dtype=np.float64).reshape(-1))
@@ -183,7 +201,7 @@ class Evidence:
         h, w = self.map.shape
         return self.box_mean_at(self._box_indices(pts_small, half, w, h))
 
-    def box_mean_at(self, idx) -> np.ndarray:
+    def box_mean_at(self, idx: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
         """box_mean по предвычисленным индексам (быстрый путь для BurstDecoder)."""
         x0, x1, y0, y1, area, valid = idx
         ii = self.ii
@@ -208,7 +226,7 @@ class _LootLayout:
     переиспользуются; вызывать из одного потока (декодер).
     """
 
-    def __init__(self, grid: Grid):
+    def __init__(self, grid: Grid) -> None:
         x0r, y0r = int(grid.roi[0]), int(grid.roi[1])
         Wr, Hr = int(grid.roi[2]) - x0r, int(grid.roi[3]) - y0r
         self.roi_w, self.roi_h = Wr, Hr
@@ -264,7 +282,7 @@ class _LootLayout:
         self.bm = np.empty_like(self.gm)
 
 
-def _loot_metrics_slow(evid: Evidence):
+def _loot_metrics_slow(evid: Evidence) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Исходный поэлементный расчёт (запасной путь при несовпадении ROI)."""
     g = evid.grid
     hsv = evid.hsv
@@ -289,7 +307,7 @@ def _loot_metrics_slow(evid: Evidence):
     return gold, red, blue
 
 
-def loot_metrics(evid: Evidence):
+def loot_metrics(evid: Evidence) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Площади пятен лута у каждого пьедестала (в долях side²).
 
     gold — самое большое жёлтое пятно (куча золота),
@@ -349,7 +367,7 @@ def loot_metrics(evid: Evidence):
     return gold, red, blue
 
 
-def loot_visible(gold, red, blue) -> np.ndarray:
+def loot_visible(gold: np.ndarray, red: np.ndarray, blue: np.ndarray) -> np.ndarray:
     return (gold > 0.03) | (red > 0.10) | (blue > 0.05)
 
 
@@ -403,7 +421,7 @@ FOREIGN_BLOB_CHECKS = (
 )
 
 
-def _largest_cc_norm(mask: np.ndarray):
+def _largest_cc_norm(mask: np.ndarray) -> tuple[float, float, float, float]:
     """(площадь/side², ширина/side, высота/side, заполненность bbox) крупнейшей 8-CC."""
     n, _, st, _ = _cc_with_stats(mask.astype(np.uint8))
     if n <= 1:
@@ -476,14 +494,14 @@ def loot_patches(frame: np.ndarray, grid: Grid) -> np.ndarray:
     return out
 
 
-def bag_anchor(k):
+def bag_anchor(k: int) -> tuple[float, float]:
     """Где в окне лута лежит куча золота большого мешка у слота k (доли окна).
     Подогнано по обеим записям (ошибка < 0.025): камера мини-игры фиксирована."""
     r, c = divmod(k, COLS)
     return 0.6685 - 0.0807 * c, 0.7067 - 0.1039 * r
 
 
-def _gold_pair_hsv(hsv, anchor=None):
+def _gold_pair_hsv(hsv: np.ndarray, anchor: tuple[float, float] | None = None) -> tuple[float, float]:
     """(gold с привязкой к месту, gold без привязки) из одной HSV-картинки.
 
     Один inRange + один CCL на патч; фильтры те же, что в patch_metrics.
@@ -514,7 +532,7 @@ def _gold_pair_hsv(hsv, anchor=None):
     return (gold_anchor if anchor is not None else gold_free), gold_free
 
 
-def _patch_metrics_full(patch: np.ndarray, anchor=None):
+def _patch_metrics_full(patch: np.ndarray, anchor: tuple[float, float] | None = None) -> tuple[float, float, float, float]:
     """(gold_anchor, gold_free, red, blue) одного окна за один проход."""
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
     gold, gold_free = _gold_pair_hsv(hsv, anchor)
@@ -526,7 +544,7 @@ def _patch_metrics_full(patch: np.ndarray, anchor=None):
     return gold, gold_free, red, blue
 
 
-def patch_metrics(patch: np.ndarray, anchor=None):
+def patch_metrics(patch: np.ndarray, anchor: tuple[float, float] | None = None) -> tuple[float, float, float]:
     """(gold, red, blue) одного окна лута в долях side².
 
     anchor=(x, y) — ожидаемое место кучи золота: тогда считаем только кучу
@@ -561,7 +579,7 @@ def _median_batch_u8(arr: np.ndarray) -> np.ndarray:
     return out.astype(np.uint8)
 
 
-def _window_gold(stack: np.ndarray, anchor=None):
+def _window_gold(stack: np.ndarray, anchor: tuple[float, float] | None = None) -> list[float]:
     """gold по 5 временным отрезкам показа: медиана отрезка -> patch_metrics."""
     n = stack.shape[0]
     q, r = divmod(n, 5)
@@ -605,6 +623,17 @@ class LootAccumulator:
     кадров, где слот был виден чисто.
     """
 
+    n_big: int
+    n_heart: int
+    samples: list[np.ndarray]
+    median: np.ndarray
+    metrics: np.ndarray
+    full_gold: np.ndarray
+    free_gold: np.ndarray
+    clean: np.ndarray
+    foreign: np.ndarray
+    red_ok: np.ndarray
+
     BIG_MIN = 0.09        # абсолютный минимум для большого мешка (доля side²)
     BIG_PROMOTE_MIN = 0.045   # порог «пограничного» золота для добора по количеству
     HEART_MIN = HEART_MIN_AREA
@@ -617,7 +646,7 @@ class LootAccumulator:
     # слотов на кадре падения ящиков — это сотни миллисекунд.
     FINALIZE_MAX_STALENESS = 3
 
-    def __init__(self, n_big=12, n_heart=1):
+    def __init__(self, n_big: int = 12, n_heart: int = 1) -> None:
         self.n_big = int(n_big) if n_big else 0
         self.n_heart = int(n_heart) if n_heart is not None else 1
         self.samples = []          # list of (24, PH, PW, 3) uint8
@@ -639,14 +668,14 @@ class LootAccumulator:
         self._slot_n = np.zeros(N_SLOTS, dtype=np.int64)
 
     @property
-    def frames(self):
+    def frames(self) -> int:
         return len(self.samples)
 
-    def sample_due(self, t):
+    def sample_due(self, t: float) -> bool:
         """Пора ли брать новый сэмпл показа (6 Гц)."""
         return t - self._last_t >= self.SAMPLE_EVERY_S * 0.98
 
-    def feed_frame(self, frame, grid, t):
+    def feed_frame(self, frame: np.ndarray, grid: Grid, t: float) -> None:
         """Добавить кадр (если пора) и обновить медиану одного слота."""
         if self.sample_due(t):
             self._last_t = t
@@ -661,7 +690,7 @@ class LootAccumulator:
             self._rr += 1
             self._update_slot(k)
 
-    def _update_slot(self, k):
+    def _update_slot(self, k: int) -> None:
         stack = np.stack([s[k] for s in self.samples])
         n = len(stack)
         anchor = bag_anchor(k)
@@ -690,7 +719,7 @@ class LootAccumulator:
         self._slot_gen[k] = self._gen
         self._slot_n[k] = n
 
-    def finalize(self):
+    def finalize(self) -> None:
         if not self.samples:
             return
         n = len(self.samples)
@@ -699,7 +728,7 @@ class LootAccumulator:
                     or n - int(self._slot_n[k]) > self.FINALIZE_MAX_STALENESS):
                 self._update_slot(k)
 
-    def classify(self, full=False):
+    def classify(self, full: bool = False) -> tuple[list[str], float, list[float]]:
         """(labels, доля известных, conf[24]).
 
         Классификация с глобальным ограничением по составу раздачи (n_big
@@ -762,7 +791,7 @@ class LootAccumulator:
         score = g * (0.75 + 0.25 * support)
         score = np.where(occ, score * 0.85, score)
 
-        def rank_key(k):
+        def rank_key(k: int) -> tuple[float, float, float, int]:
             return (float(score[k]), float(g[k]), float(self.clean[k]), -k)
 
         if self.n_big > 0:
@@ -846,7 +875,7 @@ class LootAccumulator:
         known = sum(1 for v in labels if v != UNKNOWN)
         return labels, known / N_SLOTS, conf
 
-    def _big_threshold(self, g):
+    def _big_threshold(self, g: np.ndarray) -> float:
         """Порог «большой мешок»: при известном числе мешков — между n-м и (n+1)-м
         по площади (если разрыв заметный), иначе самый большой разрыв (в разах)."""
         vals = np.sort(np.maximum(np.asarray(g, float), 0.0))[::-1]
@@ -878,7 +907,7 @@ def lid_mask(frame: np.ndarray) -> np.ndarray:
     return ((s < LID_S_MAX) & (v > LID_V_MIN) & (v < LID_V_MAX)).astype(np.uint8)
 
 
-def snap_to_lid(frame: np.ndarray, x: float, y: float, expected_side: float):
+def snap_to_lid(frame: np.ndarray, x: float, y: float, expected_side: float) -> tuple[float, float, bool]:
     """Подтянуть клик к центру ближайшей крышки ящика (если она рядом и похожа по размеру)."""
     h, w = frame.shape[:2]
     r = int(max(8, 1.2 * expected_side))

@@ -18,6 +18,7 @@ from . import capture
 from . import config as cfgmod
 from . import console
 from . import updater
+from .logging_setup import get_logger, setup_logging
 from .config import (_after_game_mode, _cycle_display_mode, _display_mode,
                      _display_mode_label)
 from .crate_tracker import CrateTracker
@@ -54,6 +55,7 @@ except Exception:
     C_A = C_OK = C_WARN = C_BAD = C_DIM = C_R = ''
 
 VK_F8 = 0x77
+logger = get_logger(__name__)
 
 
 def _key_down(vk):
@@ -338,6 +340,7 @@ class LiveRunner:
                 self.fps = float(len(times))
         except Exception as e:
             self.error = f'{type(e).__name__}: {e}'
+            logger.error('live loop error: %s', self.error, exc_info=True)
             with self._mutex:
                 self.session.pause('ошибка обработки')
             self._stop.set()
@@ -508,6 +511,7 @@ def _wait_for_dota_window(cfg, poll_s=0.4):
         if presence != last:
             last = presence
             print(f'{_startup_wait_line(presence)} (Ctrl+C — выход)', flush=True)
+            logger.info('waiting for Dota 2 window: presence=%s', presence)
         time.sleep(poll_s)
         hwnd, region = _dota_window(cfg)
     return hwnd, region
@@ -722,6 +726,7 @@ def _run_live_until_stopped(cfg, run=None, sleep=None, pause_s=LIVE_RESUME_PAUSE
             return 'menu'
         print(f'  {C_DIM}наблюдение прервалось — автоматически продолжаю ждать '
               f'следующую игру…{C_R}', flush=True)
+        logger.info('live interrupted; auto-continuing to wait for next game')
         sleep(pause_s)
 
 
@@ -736,6 +741,8 @@ def run_live(cfg, background=True):
     from . import ui
     background = True                    # старт всегда по панели и таймеру
     _update_check_start(cfg)             # фоновая проверка обновлений, не блокирует
+    logger.info('live start: version=%s display_mode=%s after_game=%s',
+                __version__, _display_mode(cfg), _after_game_mode(cfg))
     notice_printed = False
 
     def show_update_notice():
@@ -750,6 +757,7 @@ def run_live(cfg, background=True):
         line = console.update_line(notice)
         if line:
             print(line, flush=True)
+        logger.info('update available: %s', notice)
         return True
 
     show_update_notice()
@@ -760,6 +768,7 @@ def run_live(cfg, background=True):
     show_update_notice()
     l, t, w, h = region
     print(f'{C_OK}Окно Dota 2 найдено:{C_R} {w}x{h} в ({l},{t})')
+    logger.info('Dota 2 window found: %dx%d at (%d,%d)', w, h, l, t)
     print(f'Захват: только окно Dota 2 ({capture.backend_name()}).  {C_A}F8{C_R} — разблокировать мышь и пауза,  '
           f'{C_A}Esc{C_R} / Ctrl+C — выход.')
     nb = cfg.get('bursts_per_game', 7)
@@ -781,6 +790,7 @@ def run_live(cfg, background=True):
              'overlay_shown': False,
              'missing_notified': False, 'missing_presence': None,
              'retry_at': 0.0, 'cap_err': None}
+    stage_log = {'last': None}
     overlay = None
 
     def stop(*_):
@@ -852,6 +862,7 @@ def run_live(cfg, background=True):
                         pass
                 overlay = None
                 print(f'{C_BAD}ESP-оверлей недоступен: {e}{C_R} — продолжаю без него.', flush=True)
+                logger.warning('ESP overlay unavailable: %s', e)
         flush = _log_printer(runner.watcher)
     except BaseException:
         close_overlay()
@@ -886,6 +897,7 @@ def run_live(cfg, background=True):
                     state['missing_presence'] = presence
                     state['missing_notified'] = True
                     print(f'  {C_DIM}{_missing_wait_text(presence)}{C_R}', flush=True)
+                    logger.debug('Dota 2 window missing: presence=%s', presence)
             else:
                 state['missing_notified'] = False
                 state['missing_presence'] = None
@@ -943,6 +955,7 @@ def run_live(cfg, background=True):
             if err != state.get('cap_err'):
                 state['cap_err'] = err
                 print(f'  {C_DIM}захват остановлен: {err}{C_R}', flush=True)
+                logger.warning('capture stopped: %s', err)
             _drop_runner(state, runner, now=now, retry=True)
         elif state['running']:
             # Фокус проверяем на КАЖДОМ тике (~40 мс), а не раз в 200 мс:
@@ -951,8 +964,10 @@ def run_live(cfg, background=True):
             transition = _update_active(state, runner, active_now)
             if transition == 'gained':
                 print(f'  {C_DIM}Dota 2 в фокусе — наблюдаю{C_R}', flush=True)
+                logger.debug('Dota 2 focus gained')
             elif transition == 'lost':
                 print(f'  {C_DIM}Dota 2 не в фокусе — наблюдение приостановлено{C_R}', flush=True)
+                logger.debug('Dota 2 focus lost')
 
         if state['running']:
             if time.monotonic() - runner._loop_heartbeat < 0.25:
@@ -991,7 +1006,13 @@ def run_live(cfg, background=True):
         if cerr and cerr != state.get('cap_err'):
             state['cap_err'] = cerr
             print(f'  {C_DIM}захват: {cerr}{C_R}')
+            logger.warning('capture: %s', cerr)
         res = runner.result if state['running'] else None
+        stage_now = runner.stage if state['running'] else None
+        if stage_now != stage_log['last']:
+            logger.debug('stage: %r -> %r (active=%s)',
+                         stage_log['last'], stage_now, state.get('active'))
+            stage_log['last'] = stage_now
         # в фоне схема спрятана, пока мини-игры нет; вне фокуса Dota — тоже скрыта;
         # в режиме 'overlay' схема не показывается никогда
         show = window_mode and _grid_visible(state['active'], runner.stage, res)
@@ -1111,9 +1132,14 @@ def menu():
 
 
 def main(argv=None):
+    try:
+        setup_logging()
+    except Exception:
+        pass
     from . import ui
     ui.enable_dpi_awareness()
     argv = list(sys.argv[1:] if argv is None else argv)
+    logger.info('app start: version=%s argv=%s', __version__, argv)
     cfg = cfgmod.load(BASE_DIR)
     _update_check_start(cfg)             # в самом начале после загрузки настроек
     capture.PREFERRED = cfg.get('capture', 'auto')

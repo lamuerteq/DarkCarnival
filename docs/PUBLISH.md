@@ -26,15 +26,15 @@
 4. Создай тег версии и отправь его:
 
    ```powershell
-   git tag v1.2.3
-   git push origin v1.2.3
+   git tag v1.2.4
+   git push origin v1.2.4
    ```
 
    В Git Bash / cmd это можно записать одной командой:
-   `git tag v1.2.3 && git push origin v1.2.3`.
+   `git tag v1.2.4 && git push origin v1.2.4`.
    В старом Windows PowerShell 5.1 `&&` не поддерживается — используй две строки выше.
 5. На вкладке **Actions → Release** дождись выполнения тестов на Python 3.12/3.13
-   и сборки exe на Windows. В **Releases → v1.2.3** появятся
+   и сборки exe на Windows. В **Releases → v1.2.4** появятся
    **DarkCarnival.exe** и **DarkCarnival.zip**. Первый запуск workflow не проверен
    заранее: при ошибке открой упавший шаг, исправь причину и выпусти новый тег версии.
 6. Скачай оба файла. Проверь свежую распаковку zip и exe на Windows: запуск меню,
@@ -46,10 +46,10 @@
 релиз и загружать файлы через встроенный `GITHUB_TOKEN`. Личный токен не нужен.
 Исходный zip создаётся `git archive` из коммита тега, без `.git` и неотслеживаемых
 файлов; exe собирается PyInstaller с консолью для журнала и диагностики.
-Для следующего релиза коммить изменения и используй новый тег, например `v1.2.3`.
+Для следующего релиза коммить изменения и используй новый тег, например `v1.2.4`.
 
 ## Через GitHub Desktop — 3 шага
 
 1. **File → Add local repository** → выбери готовую папку DarkCarnival с `.git`.
 2. **Publish repository** → имя `DarkCarnival`, выбери видимость → **Publish**; если remote уже настроен, используй **Push origin**.
-3. В **Repository → Open in Terminal** выполни `git tag v1.2.3`, затем `git push origin v1.2.3`; результат смотри в **Actions → Release** на GitHub.
+3. В **Repository → Open in Terminal** выполни `git tag v1.2.4`, затем `git push origin v1.2.4`; результат смотри в **Actions → Release** на GitHub.

@@ -38,7 +38,9 @@ _BAG_DARK = '#8a5a12'
 _BAG_TIE = '#6b3f0c'
 
 LOW_CONF = 0.6
+CONF_HIGH = 0.80
 ROWS = N_SLOTS // COLS
+_CONF_TRACK = '#4a3862'   # фон полоски уверенности внутри ячейки
 
 IS_WIN = sys.platform.startswith('win')
 
@@ -107,9 +109,116 @@ def _wave(res):
     return n, m
 
 
+def _clamp_conf(conf):
+    """Уверенность как float 0..1; None для отсутствующего/битого значения."""
+    if conf is None:
+        return None
+    try:
+        v = float(conf)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    return min(1.0, max(0.0, v))
+
+
+def conf_color(conf):
+    """Цвет индикатора уверенности: зелёный >= 0.80, золотой >= 0.60, иначе красный."""
+    c = _clamp_conf(conf)
+    if c is None:
+        return MUTED
+    if c >= CONF_HIGH:
+        return GREEN
+    if c >= LOW_CONF:
+        return GOLD
+    return RED
+
+
+def conf_text(conf):
+    """Уверенность в процентах: 0.94 -> '94%'; для некорректного значения '?'."""
+    c = _clamp_conf(conf)
+    if c is None:
+        return '?'
+    return f'{int(round(c * 100))}%'
+
+
+def _conf_list(res):
+    conf = getattr(res, 'conf', None)
+    if conf is None:
+        return []
+    try:
+        return list(conf)
+    except TypeError:
+        return []
+
+
+def _conf_at(conf, k):
+    """Уверенность слота k из списка conf (0..1) или None."""
+    if conf is None:
+        return None
+    try:
+        if k < 0 or k >= len(conf):
+            return None
+        value = conf[k]
+    except (TypeError, IndexError, KeyError):
+        return None
+    return _clamp_conf(value)
+
+
+def _conf_cache_key(conf):
+    """Ключ кэша списка уверенностей: меняется при смене % или цвета."""
+    try:
+        values = list(conf or [])
+    except TypeError:
+        values = []
+    out = []
+    for value in values:
+        c = _clamp_conf(value)
+        out.append(None if c is None else (round(c, 2), conf_color(c)))
+    return tuple(out)
+
+
+def overall_conf(res, labels=None, opened=None, mode=None):
+    """Средняя уверенность по ценным неоткрытым слотам (0..1) или None."""
+    if res is None:
+        return None
+    if mode is None:
+        mode = view(res)[2]
+    if mode == 'reveal':
+        return None
+    conf = _conf_list(res)
+    if not conf:
+        return None
+    if labels is None:
+        labels = getattr(res, 'labels', None) or []
+    if opened is None:
+        opened = getattr(res, 'opened', ()) or ()
+    try:
+        opened_set = set(opened)
+    except TypeError:
+        opened_set = set()
+    vals = []
+    for k, lab in enumerate(labels):
+        if lab in (HEART, BIG) and k not in opened_set:
+            c = _conf_at(conf, k)
+            if c is not None:
+                vals.append(c)
+    if not vals:
+        return None
+    return sum(vals) / len(vals)
+
+
 def _pick_names(res):
     labels = res.labels
-    return ['♥' + f' #{k}' if labels[k] == HEART else f'500 #{k}' for k in res.picks]
+    conf = _conf_list(res)
+    out = []
+    for k in res.picks:
+        name = ('♥' + f' #{k}') if labels[k] == HEART else f'500 #{k}'
+        c = _conf_at(conf, k)
+        if c is not None:
+            name += ' ' + conf_text(c)
+        out.append(name)
+    return out
 
 
 def _status(res, paused=False):
@@ -255,6 +364,7 @@ class GridWindow:
         self.f_slot = (mono, 7)
         self.f_bag = (ui, 7, 'bold')
         self.f_q = (ui, 9, 'bold')
+        self.f_conf = (ui, 7, 'bold')
 
         W = self.W
         # шапка: бренд + значки состояния
@@ -464,14 +574,23 @@ class GridWindow:
         head, detail, col = _status(res, paused)
         if head == 'ПАУЗА':
             head, detail = 'ожидание мини-игры', 'на паузе — F8, чтобы продолжить'
+        opened = tuple(res.opened) if res is not None else ()
+        raw_conf = getattr(res, 'conf', None) if res is not None else None
+        try:
+            conf = list(raw_conf) if raw_conf is not None else []
+        except TypeError:
+            conf = []
+        avg = overall_conf(res, labels, opened, mode) if res is not None else None
         stat = extra
         if res is not None:
             n, m = _wave(res)
-            stat = f'ящики {res.crates}/24  ·  волны {res.bursts}/{m}' + (f'  ·  {" ".join(str(extra).split())}' if extra else '')
-        conf = list(getattr(res, 'conf', None) or []) if res is not None else []
-        opened = tuple(res.opened) if res is not None else ()
+            stat = f'ящики {res.crates}/24  ·  волны {res.bursts}/{m}'
+            if avg is not None:
+                stat += f'  ·  уверенность {conf_text(avg)}'
+            if extra:
+                stat += f'  ·  {" ".join(str(extra).split())}'
         key = (tuple(labels), tuple(picks), mode, head, detail, col, stat, opened, locked, paused,
-               tuple(round(v, 2) for v in conf), res.phase if res else None, getattr(res, 'in_burst', None),
+               _conf_cache_key(conf), res.phase if res else None, getattr(res, 'in_burst', None),
                getattr(res, 'bursts', None))
         if key == self._key:
             return
@@ -492,11 +611,16 @@ class GridWindow:
             r, cc = divmod(k, COLS)
             x0, y0 = P + cc * self.CW + 2, r * self.CH + 4
             x1, y1 = x0 + self.CW - 4, y0 + self.CH - 4
-            mx, my = (x0 + x1) / 2 - 2, (y0 + y1) / 2 + 1
+            mx = (x0 + x1) / 2 - 2
             lab = labels[k]
             is_open = k in opened
             is_pick = k in picks and not is_open
-            low = (lab in (HEART, BIG) and len(conf) == N_SLOTS and conf[k] < LOW_CONF)
+            # уверенность показываем только для реальных меток (не в REVEAL)
+            cval = None
+            if mode != 'reveal' and not is_open and lab in (HEART, BIG):
+                cval = _conf_at(conf, k)
+            low = cval is not None and cval < LOW_CONF
+            my = (y0 + y1) / 2 + 1 - (6 if cval is not None else 0)
             fill, outline, width = BG2, _EDGE, 1
             if lab == HEART:
                 fill = '#3a0f24'
@@ -514,7 +638,7 @@ class GridWindow:
             c.create_text(x1 - 4, y1 - 3, text=str(k), anchor='se', font=self.f_slot,
                           fill=_mix(MUTED, BG, 0.45 if not is_open else 0.7))
             dim = 0.72 if is_open else (0.45 if low else (0.15 if mode == 'reveal' else 0.0))
-            size = 28 if mode == 'reveal' else 31
+            size = 26 if cval is not None else (28 if mode == 'reveal' else 31)
             if lab == HEART:
                 draw_heart(c, mx, my, size, fill=_mix(RED, fill, dim), outline=_mix(_HEART_DARK, fill, dim),
                            shine=dim < 0.3)
@@ -523,6 +647,19 @@ class GridWindow:
                          tie=_mix(_BAG_TIE, fill, dim * 0.6), font=self.f_bag, shine=dim < 0.3)
             elif hidden_crates and not is_open:
                 draw_crate(c, mx, my, 22, '#4a3366')
+            if cval is not None:
+                # полоска силы уверенности внизу ячейки + процент слева от индекса
+                col = conf_color(cval)
+                bx0, bx1 = x0 + 8, x0 + 45
+                by0, by1 = y1 - 7, y1 - 4
+                c.create_rectangle(bx0, by0, bx1, by1, fill=_CONF_TRACK, outline='', width=0,
+                                   tags=('conf-track',))
+                fill_x = bx0 + (bx1 - bx0) * cval
+                if fill_x > bx0:
+                    c.create_rectangle(bx0, by0, fill_x, by1, fill=col, outline='', width=0,
+                                       tags=('conf-bar',))
+                c.create_text(x0 + 7, y1 - 9, text=conf_text(cval), anchor='sw', fill=col,
+                              font=self.f_conf, tags=('conf-text',))
             if low and not is_open:
                 c.create_oval(x1 - 17, y0 + 3, x1 - 3, y0 + 17, fill='#3b2a10', outline=GOLD, width=1)
                 c.create_text(x1 - 10, y0 + 10, text='?', font=self.f_q, fill=GOLD)

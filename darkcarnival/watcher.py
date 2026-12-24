@@ -8,8 +8,9 @@
             по показу лута нет.
     GAME  — Session: показ лута → падение → 7 волн → авто-пауза → открытия.
             Таймер «надпись → цифры» = начался выбор (резерв разблокировки).
-            Надпись «Спасайтесь!» на табличке = конец текущей мини-игры:
-            завершаем сессию и возвращаемся в IDLE (в режиме 'wait').
+            Надпись «Спасайтесь!» на табличке (удерживается END_HOLD_S подряд)
+            = конец текущей мини-игры: завершаем сессию и возвращаемся в IDLE
+            (в режиме 'wait').
             Игра закончилась → after_game: 'wait' — снова IDLE (программа ждёт
             следующую мини-игру), 'exit'/'menu' — Result.finished.
 
@@ -25,6 +26,11 @@ from .trigger import GameTrigger, IDLE, ARMED, GAME, STAGE_RU, timer_state, pane
 GAME_TIMER_EVERY_S = 0.2
 GAME_PANEL_EVERY_S = 1.0
 GAME_PANEL_GONE_S = 10.0     # до показа лута панель пропала столько — отмена
+# «Спасайтесь!» / «Escape!» должен продержаться на табличке столько секунд
+# подряд, чтобы завершить игру: одиночный кадр/блип (курсор, артефакт) не
+# должен обрывать сессию. Реальная надпись висит до конца мини-игры.
+END_HOLD_S = 0.30
+_END_EPS = 1e-6
 
 
 class Watcher:
@@ -49,6 +55,7 @@ class Watcher:
     # ------------------------------------------------------------------
     def _new_session(self):
         self.session = Session(self.grid, self.cfg, simulate=self.simulate, log=self.log)
+        self._end_since = None       # начало текущей серии кадров «Спасайтесь!»
 
     def _say(self, text):
         self.log.append((self.t, text))
@@ -98,17 +105,32 @@ class Watcher:
         # таймера, Session успевает отметить ложный старт (15 с без лута), и
         # надпись теряется вместе с сессией. Опрос цифр/надписи для note_timer
         # по-прежнему идёт раз в GAME_TIMER_EVERY_S, но использует уже готовый st.
+        end_pending = False             # END ещё копится, сессию не трогаем
         if not sess.finished:
             st = timer_state(frame)
             if st == END:
                 self._timer_at = self.t
-                sess._finish('надпись «Спасайтесь!»')
-            elif self.t - self._timer_at >= GAME_TIMER_EVERY_S:
-                self._timer_at = self.t
-                sess.note_timer(st)
-        if not sess.finished:
-            sess.update(frame, self.t)
-        if not sess.finished and self.t - self._panel_at >= GAME_PANEL_EVERY_S:
+                if self._end_since is None:
+                    self._end_since = self.t
+                if self.t - self._end_since >= END_HOLD_S - _END_EPS:
+                    sess._finish('надпись «Спасайтесь!»')
+                else:
+                    # Надпись под вопросом (блип/курсор): пропускаем Session.update,
+                    # чтобы ложный старт на границе 15 с не успел сработать раньше,
+                    # чем подтвердится END. Если следующий кадр не END — сессия
+                    # продолжит обычную работу с этого кадра.
+                    end_pending = True
+            else:
+                self._end_since = None
+                if self.t - self._timer_at >= GAME_TIMER_EVERY_S:
+                    self._timer_at = self.t
+                    sess.note_timer(st)
+        res = None
+        if not sess.finished and not end_pending:
+            res = sess.update(frame, self.t)
+        stale = res is None
+        if (not sess.finished and not end_pending
+                and self.t - self._panel_at >= GAME_PANEL_EVERY_S):
             self._panel_at = self.t
             if panel_visible(frame):
                 self._panel_seen = self.t
@@ -116,11 +138,13 @@ class Watcher:
                   and self.t - self._panel_seen >= GAME_PANEL_GONE_S):
                 sess.aborted = True
                 sess._unlock('панель мини-игры пропала')
+                stale = True
         if self._after_session():
             return self._result()
         # note_timer/панель/_finish могли изменить paused/phase/has_answer —
-        # возвращаем свежий Result, а не снятый до них sess.update.
-        return self._result(sess.result())
+        # тогда возвращаем свежий Result; иначе годится Result из update
+        # (не считаем result() дважды на кадр).
+        return self._result(sess.result() if stale else res)
 
     def _after_session(self):
         """Ложный старт / конец игры. True — сессия заменена новой (ждём дальше)."""

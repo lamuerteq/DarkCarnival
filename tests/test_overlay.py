@@ -5,6 +5,10 @@ from types import SimpleNamespace
 from darkcarnival import overlay
 from darkcarnival.overlay import (
     BIG_COLOR,
+    CONF_GOLD,
+    CONF_GREEN,
+    CONF_RED,
+    CONF_TRACK,
     CRATE_COLOR,
     HEART_COLOR,
     KEY,
@@ -15,6 +19,8 @@ from darkcarnival.overlay import (
     WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
     _ex_style_flags,
+    conf_color,
+    conf_text,
     draw_markers,
     marker_specs,
 )
@@ -185,9 +191,10 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertIsNone(s2['pick'])          # picks без has_answer игнорируются
         self.assertFalse(s2['low_conf'])
         self.assertFalse(s2['opened'])
+        self.assertEqual(s2['conf'], 1.0)
         self.assertEqual(set(s2), {'slot', 'x', 'y', 'half', 'color', 'width',
                                    'text', 'pick', 'low_conf', 'opened', 'kind',
-                                   'icon'})
+                                   'icon', 'conf'})
 
         # большой мешок «500» тоже виден во время shuffle
         s7 = m[7]
@@ -201,6 +208,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertIsNone(s7['pick'])
         self.assertFalse(s7['low_conf'])
         self.assertFalse(s7['opened'])
+        self.assertEqual(s7['conf'], 1.0)
 
         # OTHER / UNKNOWN — только тонкий фиолетовый контур без текста
         for slot in (9, 11):
@@ -213,6 +221,7 @@ class MarkerSpecsTests(unittest.TestCase):
             self.assertIsNone(s['pick'])
             self.assertFalse(s['low_conf'])
             self.assertFalse(s['opened'])
+            self.assertEqual(s['conf'], 1.0)
 
     def test_shuffle_low_conf_strict_and_opened_ignored_before_answer(self):
         labels = [UNKNOWN] * N
@@ -234,22 +243,46 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[0]['kind'], 'heart')
         self.assertEqual(m[0]['icon'], 'heart')
         self.assertTrue(m[0]['low_conf'])
+        self.assertAlmostEqual(m[0]['conf'], 0.59)
         self.assertEqual(m[1]['kind'], 'big')
         self.assertFalse(m[1]['low_conf'])
+        self.assertAlmostEqual(m[1]['conf'], 0.60)
         # opened не применяется в shuffle без ответа (и в opening без ответа — тоже)
         self.assertEqual(m[2]['kind'], 'heart')
         self.assertTrue(m[2]['low_conf'])
         self.assertFalse(m[2]['opened'])
+        self.assertEqual(m[2]['conf'], 0.0)
         self.assertEqual(m[3]['kind'], 'big')
         self.assertTrue(m[3]['low_conf'])
         self.assertFalse(m[3]['opened'])
+        self.assertAlmostEqual(m[3]['conf'], 0.59)
 
-        # нет списка conf — не падаем и не помечаем «?»
+        # нет списка conf — не падаем, не помечаем «?», conf по умолчанию 1.0
         res_noconf = make_res(
             phase='shuffle', labels=labels, has_answer=False, conf=None,
         )
         m2 = by_slot(marker_specs(res_noconf, state))
         self.assertFalse(any(s['low_conf'] for s in m2.values()))
+        self.assertTrue(all(s['conf'] == 1.0 for s in m2.values()))
+
+        # битые значения conf не роняют и трактуются как 1.0
+        bad = [None, 'oops', float('nan'), float('inf')] + [1.0] * (N - 4)
+        res_bad = make_res(phase='shuffle', labels=labels, has_answer=False, conf=bad)
+        m3 = by_slot(marker_specs(res_bad, state))
+        for slot in (0, 1, 2, 3):
+            self.assertEqual(m3[slot]['conf'], 1.0)
+            self.assertFalse(m3[slot]['low_conf'])
+
+        # значения вне 0..1 зажимаются
+        clamp = [1.0] * N
+        clamp[0] = 5.0
+        clamp[1] = -1.0
+        res_clamp = make_res(phase='shuffle', labels=labels, has_answer=False, conf=clamp)
+        mc = by_slot(marker_specs(res_clamp, state))
+        self.assertEqual(mc[0]['conf'], 1.0)
+        self.assertFalse(mc[0]['low_conf'])
+        self.assertEqual(mc[1]['conf'], 0.0)
+        self.assertTrue(mc[1]['low_conf'])
 
     def test_shuffle_camera_movement_follows_tracker_points(self):
         labels = [UNKNOWN] * N
@@ -263,7 +296,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual((a[1]['x'], a[1]['y']), (300.0, 400.0))
         self.assertEqual((b[1]['x'], b[1]['y']), (340.0, 410.0))
         for key in ('slot', 'half', 'color', 'width', 'text', 'pick',
-                    'low_conf', 'opened', 'kind', 'icon'):
+                    'low_conf', 'opened', 'kind', 'icon', 'conf'):
             self.assertEqual(a[0][key], b[0][key], key)
             self.assertEqual(a[1][key], b[1][key], key)
         self.assertEqual((a[0]['kind'], a[1]['kind']), ('heart', 'big'))
@@ -312,6 +345,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertTrue(m[2]['opened'])
         self.assertIsNone(m[2]['pick'])
         self.assertFalse(m[2]['low_conf'])
+        self.assertEqual(m[2]['conf'], 1.0)   # у открытого ящика conf не показывается
         self.assertEqual((m[4]['kind'], m[4]['icon'], m[4]['pick']), ('heart', 'heart', 2))
 
     def test_small_side_clamped_to_minimum_half(self):
@@ -355,6 +389,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[0]['pick'], 1)
         self.assertFalse(m[0]['low_conf'])
         self.assertFalse(m[0]['opened'])
+        self.assertEqual(m[0]['conf'], 1.0)
 
         # открытый ящик: приглушён, без номера выбора
         self.assertEqual(m[2]['kind'], 'opened')
@@ -364,6 +399,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertIsNone(m[2]['pick'])
         self.assertEqual(m[2]['text'], '')
         self.assertEqual(m[2]['width'], 2)
+        self.assertEqual(m[2]['conf'], 1.0)
 
         # сердце: номер 3 (индекс в res.picks + 1), низкая уверенность
         self.assertEqual(m[4]['kind'], 'heart')
@@ -371,6 +407,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[4]['text'], '♥')
         self.assertEqual(m[4]['pick'], 3)
         self.assertTrue(m[4]['low_conf'])
+        self.assertAlmostEqual(m[4]['conf'], 0.45)
 
         # большой мешок: 500, выбора нет, 0.60 — не низкая уверенность
         self.assertEqual(m[6]['kind'], 'big')
@@ -380,6 +417,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[6]['text'], '500')
         self.assertIsNone(m[6]['pick'])
         self.assertFalse(m[6]['low_conf'])
+        self.assertAlmostEqual(m[6]['conf'], 0.60)
 
         # большой мешок: 0.59 — низкая уверенность, без выбора
         self.assertEqual(m[8]['kind'], 'big')
@@ -387,6 +425,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[8]['text'], '500')
         self.assertIsNone(m[8]['pick'])
         self.assertTrue(m[8]['low_conf'])
+        self.assertAlmostEqual(m[8]['conf'], 0.59)
 
         # обычный ящик без ценной метки
         self.assertEqual(m[9]['kind'], 'crate')
@@ -395,6 +434,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[9]['text'], '')
         self.assertIsNone(m[9]['pick'])
         self.assertFalse(m[9]['low_conf'])
+        self.assertEqual(m[9]['conf'], 1.0)
 
         # слоты 10 и 11 не в points — их нет в спеках
         self.assertNotIn(10, m)
@@ -447,13 +487,15 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual(m[2]['kind'], 'crate')
         self.assertEqual(m[2]['icon'], 'crate')
 
-        # предпросмотр большого мешка; opened/low_conf в reveal не действуют
+        # предпросмотр большого мешка; opened/low_conf/conf в reveal не действуют
         self.assertEqual(m[3]['kind'], 'big')
         self.assertEqual(m[3]['icon'], 'bag')
         self.assertEqual(m[3]['color'], BIG_COLOR)
         self.assertEqual(m[3]['text'], '500')
         self.assertFalse(m[3]['opened'])
         self.assertFalse(m[3]['low_conf'])
+        self.assertEqual(m[3]['conf'], 1.0)
+        self.assertEqual(m[1]['conf'], 1.0)
         self.assertIsNone(m[3]['pick'])
 
     def test_camera_movement_moves_specs(self):
@@ -466,7 +508,7 @@ class MarkerSpecsTests(unittest.TestCase):
         self.assertEqual((b[0]['x'], b[0]['y']), (180.5, 240.25))
         # всё остальное совпадает
         for key in ('slot', 'half', 'color', 'width', 'text', 'pick', 'low_conf', 'opened',
-                    'kind', 'icon'):
+                    'kind', 'icon', 'conf'):
             self.assertEqual(a[0][key], b[0][key], key)
 
 
@@ -518,16 +560,41 @@ class DrawMarkersTests(unittest.TestCase):
                          [HEART_COLOR, OPENED_COLOR, HEART_COLOR, BIG_COLOR, BIG_COLOR])
         self.assertEqual([kw['width'] for kw in boxes], [3, 2, 3, 3, 3])
 
-        # подписи: ♥, 500, номера выбора 1, 3, 4, два «?»
+        # подписи: «♥ 100%», «♥ 45%», «500 100%», «500 59%», номера 1, 3, 4, два «?»
         texts = cv.texts()
-        self.assertEqual(texts.count('♥'), 2)
-        self.assertEqual(texts.count('500'), 2)
+        self.assertEqual(texts.count('♥ 100%'), 1)
+        self.assertEqual(texts.count('♥ 45%'), 1)
+        self.assertEqual(texts.count('500 100%'), 1)
+        self.assertEqual(texts.count('500 59%'), 1)
+        self.assertEqual(texts.count('?'), 2)      # слоты 4 и 8
         self.assertIn('1', texts)
         self.assertIn('3', texts)
         self.assertIn('4', texts)
         self.assertNotIn('2', texts)               # слот 2 открыт — без номера
-        self.assertEqual(texts.count('?'), 2)      # слоты 4 и 8
+        self.assertNotIn('♥', texts)               # процент всегда с содержимым
+        self.assertNotIn('500', texts)
         self.assertEqual(len(cv.of('oval')), 5)    # 3 значка выбора + 2 «?»
+
+        # полоски уверенности: фон + заполнение по доле conf (4 метки, слот 2 открыт)
+        tracks = [(a, kw) for a, kw in rects if 'conf-track' in kw.get('tags', ())]
+        bars = [(a, kw) for a, kw in rects if 'conf-bar' in kw.get('tags', ())]
+        self.assertEqual(len(tracks), 4)
+        self.assertEqual(len(bars), 4)
+        self.assertEqual({kw['fill'] for _a, kw in tracks}, {CONF_TRACK})
+        self.assertEqual([kw['fill'] for _a, kw in bars],
+                         [CONF_GREEN, CONF_RED, CONF_GREEN, CONF_RED])
+        # полоска начинается у левого края ящика и пропорциональна уверенности
+        expected_conf = [1.0, 0.45, 1.0, 0.59]
+        for (tr_a, _tr_kw), (bar_a, _bar_kw), c in zip(tracks, bars, expected_conf):
+            tx0, ty0, tx1, ty1 = tr_a
+            bx0, by0, bx1, by1 = bar_a
+            self.assertAlmostEqual(bx0, tx0)
+            self.assertAlmostEqual(by0, ty0)
+            self.assertAlmostEqual(by1, ty1)
+            self.assertAlmostEqual((bx1 - bx0), (tx1 - tx0) * c, places=4)
+            self.assertGreater(ty0, 60 + 25.5)     # полоска под нижней границей рамки
+            self.assertNotIn(KEY, {str(_bar_kw.get('fill', '')).lower(),
+                                   str(_tr_kw.get('fill', '')).lower()})
 
         # тёмные плашки с содержимым: 4 штуки (слот 2 открыт — без плашки)
         pills = [kw for _a, kw in rects if 'pill' in kw.get('tags', ())]
@@ -539,7 +606,8 @@ class DrawMarkersTests(unittest.TestCase):
 
         # крупный жирный текст содержимого (10–12 pt bold) поверх плашек
         content = [(a, kw) for a, kw in cv.of('text') if 'content' in kw.get('tags', ())]
-        self.assertEqual([kw['text'] for _a, kw in content], ['♥', '♥', '500', '500'])
+        self.assertEqual([kw['text'] for _a, kw in content],
+                         ['♥ 100%', '♥ 45%', '500 100%', '500 59%'])
         self.assertEqual([kw['fill'] for _a, kw in content],
                          [HEART_COLOR, HEART_COLOR, BIG_COLOR, BIG_COLOR])
         for _a, kw in content:
@@ -692,9 +760,7 @@ class RenderTests(unittest.TestCase):
 
         # контент виден: ♥ и 500 с тёмными плашками, у OTHER — только контур
         texts = ov.cv.texts()
-        self.assertEqual(texts.count('♥'), 1)
-        self.assertEqual(texts.count('500'), 1)
-        self.assertEqual(len(texts), 2)
+        self.assertEqual(texts, ['♥ 100%', '500 100%'])
         pills = [kw for _a, kw in ov.cv.of('rectangle')
                  if 'pill' in kw.get('tags', ())]
         self.assertEqual(len(pills), 2)
@@ -704,6 +770,14 @@ class RenderTests(unittest.TestCase):
                  if 'box' in kw.get('tags', ())]
         self.assertEqual([kw['outline'] for kw in boxes],
                          [HEART_COLOR, BIG_COLOR, CRATE_COLOR])
+        # полоски уверенности только у heart/big, не у обычного контура
+        bars = [kw for _a, kw in ov.cv.of('rectangle')
+                if 'conf-bar' in kw.get('tags', ())]
+        tracks = [kw for _a, kw in ov.cv.of('rectangle')
+                  if 'conf-track' in kw.get('tags', ())]
+        self.assertEqual(len(bars), 2)
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual([kw['fill'] for kw in bars], [CONF_GREEN, CONF_GREEN])
 
         # камера сдвинулась — маркеры и плашки переехали к новым точкам
         moved = make_state({2: (180, 220), 7: (380, 420), 9: (580, 620)},
@@ -732,13 +806,15 @@ class RenderTests(unittest.TestCase):
         labels[0] = HEART
         res = make_res(labels=labels, picks=[0], has_answer=True)
         self.assertTrue(ov.render(res, make_state({0: (50, 60), 1: (100, 100)})))
-        # старый маркер слота 1 исчез: 1 свечение + 2 рамки + 1 плашка
+        # старый маркер слота 1 исчез: 1 свечение + 2 рамки + 1 плашка + полоска(2)
         rects = [kw for _a, kw in ov.cv.of('rectangle')]
-        self.assertEqual(len(rects), 4)
+        self.assertEqual(len(rects), 6)
         self.assertEqual(len([kw for kw in rects if 'glow' in kw.get('tags', ())]), 1)
         self.assertEqual(len([kw for kw in rects if 'box' in kw.get('tags', ())]), 2)
         self.assertEqual(len([kw for kw in rects if 'pill' in kw.get('tags', ())]), 1)
-        self.assertIn('♥', ov.cv.texts())
+        self.assertEqual(len([kw for kw in rects if 'conf-track' in kw.get('tags', ())]), 1)
+        self.assertEqual(len([kw for kw in rects if 'conf-bar' in kw.get('tags', ())]), 1)
+        self.assertIn('♥ 100%', ov.cv.texts())
         self.assertIn('1', ov.cv.texts())
 
     def test_render_paused_and_extra_hud(self):
@@ -920,6 +996,126 @@ class RenderTests(unittest.TestCase):
         first = ov._keep_on_top()
         self.assertIn(first, (True, False))
         self.assertFalse(ov._keep_on_top())   # сразу же — троттлинг
+
+
+class ConfidenceOverlayTests(unittest.TestCase):
+    def test_conf_helpers_thresholds_and_text(self):
+        self.assertEqual(conf_color(0.80), CONF_GREEN)
+        self.assertEqual(conf_color(0.7999), CONF_GOLD)
+        self.assertEqual(conf_color(0.60), CONF_GOLD)
+        self.assertEqual(conf_color(0.5999), CONF_RED)
+        self.assertEqual(conf_color(1.0), CONF_GREEN)
+        self.assertEqual(conf_color(0.0), CONF_RED)
+        self.assertEqual(conf_color(5), CONF_GREEN)      # clamp 0..1
+        self.assertEqual(conf_color(-1), CONF_RED)
+        self.assertEqual(conf_color('bad'), overlay.MUTED)
+        self.assertEqual(conf_color(None), overlay.MUTED)
+        self.assertEqual(conf_text(0.94), '94%')
+        self.assertEqual(conf_text(0.996), '100%')
+        self.assertEqual(conf_text(0.0), '0%')
+        self.assertEqual(conf_text(1.2), '100%')
+        self.assertEqual(conf_text(-0.5), '0%')
+        self.assertEqual(conf_text('bad'), '?')
+        self.assertEqual(conf_text(None), '?')
+        self.assertEqual(conf_text(float('nan')), '?')
+
+    def _draw_one(self, kind, conf, low_conf=False):
+        cv = FakeCanvas()
+        spec = dict(slot=0, x=100, y=100, half=20, color=BIG_COLOR, width=3,
+                    text='500', pick=None, low_conf=low_conf, opened=False,
+                    kind=kind, icon='bag' if kind == 'big' else 'heart', conf=conf)
+        self.assertEqual(draw_markers(cv, [spec]), 1)
+        return cv
+
+    def test_draw_bar_colors_thresholds_and_zero(self):
+        for conf, color in ((0.80, CONF_GREEN), (0.79, CONF_GOLD), (0.60, CONF_GOLD),
+                            (0.59, CONF_RED), (0.0, None)):
+            cv = self._draw_one('big', conf)
+            bars = [kw for _a, kw in cv.of('rectangle') if 'conf-bar' in kw.get('tags', ())]
+            tracks = [kw for _a, kw in cv.of('rectangle') if 'conf-track' in kw.get('tags', ())]
+            self.assertEqual(len(tracks), 1, conf)
+            if color is None:
+                self.assertEqual(bars, [])       # при 0% заполнения нет
+            else:
+                self.assertEqual([kw['fill'] for kw in bars], [color], conf)
+
+    def test_draw_skips_conf_for_crates_opened_and_missing(self):
+        # обычный контур и открытый ящик не получают полоску/процент
+        cv = FakeCanvas()
+        crate = dict(slot=0, x=50, y=50, half=20, color=CRATE_COLOR, width=2, text='',
+                     pick=None, low_conf=False, opened=False, kind='crate', icon='crate', conf=1.0)
+        opened = dict(slot=1, x=150, y=50, half=20, color=OPENED_COLOR, width=2, text='',
+                      pick=None, low_conf=False, opened=True, kind='opened', icon='opened', conf=0.5)
+        self.assertEqual(draw_markers(cv, [crate, opened]), 2)
+        self.assertEqual([kw for _a, kw in cv.of('rectangle')
+                          if any('conf' in t for t in kw.get('tags', ()))], [])
+        self.assertEqual(cv.texts(), [])
+
+    def test_draw_pill_includes_percent_and_bar_below_box(self):
+        cv = self._draw_one('big', 0.82)
+        self.assertEqual(cv.texts(), ['500 82%'])
+        content = [(a, kw) for a, kw in cv.of('text') if 'content' in kw.get('tags', ())]
+        self.assertEqual([kw['text'] for _a, kw in content], ['500 82%'])
+        self.assertEqual([kw['fill'] for _a, kw in content], [BIG_COLOR])
+        box = [a for k, a, kw in cv.items if k == 'rectangle' and 'box' in kw.get('tags', ())][0]
+        bar = [a for k, a, kw in cv.items if k == 'rectangle' and 'conf-bar' in kw.get('tags', ())][0]
+        self.assertGreater(bar[1], box[3])       # полоска ниже рамки ящика
+        self.assertAlmostEqual((bar[2] - bar[0]) / (box[2] - box[0]), 0.82, places=4)
+
+    def test_render_conf_change_redraws_and_same_percent_is_cached(self):
+        ov = bare_overlay()
+        labels = [UNKNOWN] * N
+        labels[0] = HEART
+        state = make_state({0: (50, 60)}, sides={0: 40})
+        conf = [1.0] * N
+        conf[0] = 0.94
+        res = make_res(phase='settled', labels=labels, picks=[0], has_answer=True, conf=conf)
+        self.assertTrue(ov.render(res, state))
+        self.assertEqual(ov.cv.clears, 1)
+        self.assertIn('♥ 94%', ov.cv.texts())
+        # та же уверенность / тот же процент (0.944 -> 94%) — кэш
+        conf2 = list(conf)
+        conf2[0] = 0.944
+        res2 = make_res(phase='settled', labels=labels, picks=[0], has_answer=True, conf=conf2)
+        self.assertTrue(ov.render(res2, state))
+        self.assertEqual(ov.cv.clears, 1)
+        # изменилась уверенность (другой процент) — перерисовка
+        conf3 = list(conf)
+        conf3[0] = 0.82
+        res3 = make_res(phase='settled', labels=labels, picks=[0], has_answer=True, conf=conf3)
+        self.assertTrue(ov.render(res3, state))
+        self.assertEqual(ov.cv.clears, 2)
+        self.assertIn('♥ 82%', ov.cv.texts())
+        # смена цвета на границе 0.80 при том же округлении 0.80 — перерисовка
+        conf4 = list(conf)
+        conf4[0] = 0.799
+        res4 = make_res(phase='settled', labels=labels, picks=[0], has_answer=True, conf=conf4)
+        self.assertTrue(ov.render(res4, state))
+        self.assertEqual(ov.cv.clears, 3)
+        bars = [kw for _a, kw in ov.cv.of('rectangle') if 'conf-bar' in kw.get('tags', ())]
+        self.assertEqual([kw['fill'] for kw in bars], [CONF_GOLD])
+        self.assertIn('♥ 80%', ov.cv.texts())
+        conf5 = list(conf)
+        conf5[0] = 0.801
+        res5 = make_res(phase='settled', labels=labels, picks=[0], has_answer=True, conf=conf5)
+        self.assertTrue(ov.render(res5, state))
+        self.assertEqual(ov.cv.clears, 4)
+        bars = [kw for _a, kw in ov.cv.of('rectangle') if 'conf-bar' in kw.get('tags', ())]
+        self.assertEqual([kw['fill'] for kw in bars], [CONF_GREEN])
+
+    def test_render_opened_and_crate_do_not_draw_conf_even_with_low_values(self):
+        ov = bare_overlay()
+        labels = [UNKNOWN] * N
+        labels[0] = BIG
+        conf = [1.0] * N
+        conf[0] = 0.1
+        res = make_res(phase='opening', labels=labels, picks=[0], opened={0},
+                       has_answer=True, conf=conf)
+        state = make_state({0: (80, 90), 1: (180, 190)}, sides={0: 40, 1: 40})
+        self.assertTrue(ov.render(res, state))
+        self.assertEqual([kw for _a, kw in ov.cv.of('rectangle')
+                          if any('conf' in t for t in kw.get('tags', ()))], [])
+        self.assertEqual(ov.cv.texts(), [])
 
 
 class TkOverlayTests(unittest.TestCase):

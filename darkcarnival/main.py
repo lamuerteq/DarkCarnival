@@ -17,6 +17,7 @@ from . import __version__
 from . import capture
 from . import config as cfgmod
 from . import console
+from . import updater
 from .config import _cycle_display_mode, _display_mode, _display_mode_label
 from .crate_tracker import CrateTracker
 try:
@@ -82,6 +83,68 @@ def _switch_flush(old_flush, new_src):
     except Exception:
         pass
     return _log_printer(new_src)
+
+
+# ======================================================================
+# Проверка обновлений (фоновая, не блокирует запуск)
+# ======================================================================
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_HANDLE = None
+
+
+def _updates_enabled(cfg=None):
+    """Проверять ли обновления: config.check_updates + env-переключатели."""
+    try:
+        if cfg is not None and not bool(cfg.get('check_updates', True)):
+            return False
+    except Exception:
+        pass
+    try:
+        off = (os.environ.get('DC_NO_UPDATE_CHECK') or '').strip().lower()
+        if off in ('1', 'true', 'yes', 'on'):
+            return False
+        flag = (os.environ.get('DC_UPDATE_CHECK') or '').strip().lower()
+        if flag in ('0', 'false', 'no', 'off'):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _update_check_start(cfg=None):
+    """Запустить фоновую проверку обновлений один раз (idempotent, fail-silent)."""
+    global _UPDATE_HANDLE
+    if not _updates_enabled(cfg):
+        return None
+    if _UPDATE_HANDLE is not None:
+        return _UPDATE_HANDLE
+    with _UPDATE_LOCK:
+        if _UPDATE_HANDLE is not None:
+            return _UPDATE_HANDLE
+        try:
+            handle = updater.start_check()
+        except Exception:
+            return None
+        _UPDATE_HANDLE = handle
+        return handle
+
+
+def _update_notice(cfg=None):
+    """Готовая строка уведомления об обновлении или None (никогда не падает)."""
+    if cfg is not None and not _updates_enabled(cfg):
+        return None
+    handle = _UPDATE_HANDLE
+    if handle is None:
+        return None
+    try:
+        notice = handle.notice()
+    except Exception:
+        return None
+    if isinstance(notice, str):
+        notice = notice.strip()
+        if notice:
+            return notice
+    return None
 
 
 # ======================================================================
@@ -190,6 +253,14 @@ class LiveRunner:
         session = getattr(watcher, 'session', None)
         return getattr(session, 'phase', None) in TRACKED_PHASES
 
+    def _tracker_steady(self):
+        """True в фазах покоя: ящики стоят на местах (SETTLED/OPENING)."""
+        watcher = getattr(self, 'watcher', None)
+        if watcher is None or getattr(watcher, 'stage', None) != ST_GAME:
+            return False
+        session = getattr(watcher, 'session', None)
+        return getattr(session, 'phase', None) in (PH_SETTLED, PH_OPENING)
+
     def _update_tracker(self, frame, t):
         """Обновить ESP-трекер с учётом фазы и троттлинга (~30 Гц); под _mutex.
 
@@ -217,6 +288,10 @@ class LiveRunner:
         # допуск 1e-9 с: ровно 2 кадра при 60 к/с не должны «съедаться» ошибкой
         # округления float (иначе трекер обновлялся бы реже ~30 Гц)
         if t - last_t >= TRACKER_MIN_INTERVAL_S - 1e-9:
+            try:
+                tracker.steady_hint = self._tracker_steady()
+            except Exception:
+                pass
             self.tracker_state = tracker.update(frame)
             self._last_tracker_t = t
 
@@ -583,10 +658,29 @@ def run_live(cfg, background=True):
     import tkinter as tk
     from . import ui
     background = True                    # старт всегда по панели и таймеру
+    _update_check_start(cfg)             # фоновая проверка обновлений, не блокирует
+    notice_printed = False
+
+    def show_update_notice():
+        """Напечатать уведомление об обновлении один раз, когда оно готово."""
+        nonlocal notice_printed
+        if notice_printed:
+            return False
+        notice = _update_notice(cfg)
+        if not notice:
+            return False
+        notice_printed = True
+        line = console.update_line(notice)
+        if line:
+            print(line, flush=True)
+        return True
+
+    show_update_notice()
     mode = _display_mode(cfg)
     window_mode = mode in ('window', 'both')
     overlay_mode = mode in ('overlay', 'both')
     hwnd, region = _wait_for_dota_window(cfg)
+    show_update_notice()
     l, t, w, h = region
     print(f'{C_OK}Окно Dota 2 найдено:{C_R} {w}x{h} в ({l},{t})')
     print(f'Захват: только окно Dota 2 ({capture.backend_name()}).  {C_A}F8{C_R} — разблокировать мышь и пауза,  '
@@ -689,6 +783,7 @@ def run_live(cfg, background=True):
         # Both the UI and decoding loop must be responsive. A still-running UI
         # must not mask a stalled decoder from the hook's independent watchdog.
         nonlocal runner, flush
+        show_update_notice()
         now = time.monotonic()
         if now - state['last_check'] >= FOCUS_FULL_CHECK_S:
             state['last_check'] = now
@@ -869,6 +964,11 @@ def banner(cfg):
              f'Захват: {capture.backend_name()}',
              f'Отображение: {mode_label}',
              f'Блокировка мыши: {on(cfg.get("lock_mouse", True))}']
+    notice = _update_notice(cfg)
+    if notice:
+        line = console.update_line(notice)
+        if line:
+            lines.append(line)
     options = [
         ('1', 'Запустить трекер (фоновый режим)'),
         ('2', 'Блокировка мыши: вкл/выкл'),
@@ -917,6 +1017,7 @@ def main(argv=None):
     ui.enable_dpi_awareness()
     argv = list(sys.argv[1:] if argv is None else argv)
     cfg = cfgmod.load(BASE_DIR)
+    _update_check_start(cfg)             # в самом начале после загрузки настроек
     capture.PREFERRED = cfg.get('capture', 'auto')
     if not argv:
         menu()

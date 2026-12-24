@@ -45,8 +45,30 @@ REF_ROW_STEP = np.array([125.4, 139.4, 157.2, 179.8])
 # Маска крышки ящика: серо-розовая, малонасыщенная, средней яркости.
 LID_S_MAX = 100
 LID_V_MIN, LID_V_MAX = 45, 170
+# cv2.inRange по HSV (8-бит: H 0..179, S/V 0..255): S < 100, 45 < V < 170.
+_LID_LO = (0, 0, LID_V_MIN + 1)
+_LID_HI = (179, LID_S_MAX - 1, LID_V_MAX - 1)
 # Целевой размер крышки верхнего ряда на уменьшенной карте (px).
 EVIDENCE_SIDE = 12.5
+
+# Пороги цветовых масок лута (HSV, как в loot_metrics/patch_metrics).
+_GOLD_LO, _GOLD_HI = (10, 90, 105), (34, 255, 255)
+_RED_LO1, _RED_HI1 = (0, 140, 110), (7, 255, 255)
+_RED_LO2, _RED_HI2 = (172, 140, 110), (179, 255, 255)
+_BLUE_LO, _BLUE_HI = (90, 90, 80), (130, 255, 255)
+
+_CC_ALGO = getattr(cv2, 'connectedComponentsWithStatsWithAlgorithm', None)
+_CCL_FAST = getattr(cv2, 'CCL_SPAGHETTI', None)
+
+
+def _cc_with_stats(mask: np.ndarray):
+    """8-связная CCL со статистикой; быстрый алгоритм OpenCV, если доступен."""
+    if _CC_ALGO is not None and _CCL_FAST is not None:
+        try:
+            return _CC_ALGO(mask, 8, cv2.CV_32S, _CCL_FAST)
+        except cv2.error:
+            pass
+    return cv2.connectedComponentsWithStats(mask, 8)
 
 
 def grid_homography(corners) -> np.ndarray:
@@ -113,9 +135,11 @@ class Evidence:
         x0, y0, x1, y1 = grid.roi
         roi = frame[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        s = hsv[:, :, 1]
-        v = hsv[:, :, 2]
-        m = ((s < LID_S_MAX) & (v > LID_V_MIN) & (v < LID_V_MAX)).astype(np.float32)
+        # cv2.inRange + масштабирование на месте: тот же float32 0/1, что и
+        # ((s < S) & (v > V0) & (v < V1)).astype(float32), но без медленной
+        # булевой маски numpy по всему ROI.
+        m = cv2.inRange(hsv, _LID_LO, _LID_HI).astype(np.float32)
+        m *= np.float32(1.0 / 255.0)
         if grid.k < 1.0:
             m = cv2.resize(m, (grid.small_w, grid.small_h), interpolation=cv2.INTER_AREA)
         self.map = m
@@ -123,19 +147,30 @@ class Evidence:
         self.hsv = hsv
         self.grid = grid
 
-    def box_mean(self, pts_small: np.ndarray, half: np.ndarray) -> np.ndarray:
-        """Средняя доля «крышки» в квадратах с центрами pts_small и полуразмером half."""
-        h, w = self.map.shape
+    @staticmethod
+    def _box_indices(pts_small: np.ndarray, half: np.ndarray, w: int, h: int):
+        """Индексы интегральной карты для окон box_mean (не зависят от кадра)."""
         p = np.asarray(pts_small, dtype=np.float64).reshape(-1, 2)
         hh = np.maximum(1.0, np.asarray(half, dtype=np.float64).reshape(-1))
         x0 = np.clip(np.round(p[:, 0] - hh), 0, w).astype(np.intp)
         x1 = np.clip(np.round(p[:, 0] + hh) + 1, 0, w).astype(np.intp)
         y0 = np.clip(np.round(p[:, 1] - hh), 0, h).astype(np.intp)
         y1 = np.clip(np.round(p[:, 1] + hh) + 1, 0, h).astype(np.intp)
+        area = np.maximum(1, (x1 - x0) * (y1 - y0)).astype(np.float64)
+        valid = (x1 > x0) & (y1 > y0)
+        return x0, x1, y0, y1, area, valid
+
+    def box_mean(self, pts_small: np.ndarray, half: np.ndarray) -> np.ndarray:
+        """Средняя доля «крышки» в квадратах с центрами pts_small и полуразмером half."""
+        h, w = self.map.shape
+        return self.box_mean_at(self._box_indices(pts_small, half, w, h))
+
+    def box_mean_at(self, idx) -> np.ndarray:
+        """box_mean по предвычисленным индексам (быстрый путь для BurstDecoder)."""
+        x0, x1, y0, y1, area, valid = idx
         ii = self.ii
-        area = np.maximum(1, (x1 - x0) * (y1 - y0))
         s = ii[y1, x1] - ii[y0, x1] - ii[y1, x0] + ii[y0, x0]
-        return np.where((x1 > x0) & (y1 > y0), s / area, 0.0)
+        return np.where(valid, s / area, 0.0)
 
     def occupancy(self) -> np.ndarray:
         """Доля крышки в центре каждого слота (ящик стоит ≈ 0.6-1, пусто ≈ 0-0.2)."""
@@ -145,12 +180,74 @@ class Evidence:
 
 # ---------------------------------------------------------------- лут
 
-def loot_metrics(evid: Evidence):
-    """Площади пятен лута у каждого пьедестала (в долях side²).
+class _LootLayout:
+    """Окна лута 24 слотов, упакованные в один холст.
 
-    gold — самое большое жёлтое пятно (куча золота),
-    red  — красное (сердце), blue — синее (книга).
+    HSV-маски gold/red/blue и CCL считаются пачкой: 4 вызова inRange + 1 CCL
+    на кадр вместо 24 split + булевых масок + 24 CCL по слотам. Окна разделены
+    нулевыми строками/столбцами, поэтому связные компоненты не выходят за своё
+    окно, а нулевой фон не попадает ни в одну из цветовых масок. Буферы
+    переиспользуются; вызывать из одного потока (декодер).
     """
+
+    def __init__(self, grid: Grid):
+        x0r, y0r = int(grid.roi[0]), int(grid.roi[1])
+        Wr, Hr = int(grid.roi[2]) - x0r, int(grid.roi[3]) - y0r
+        self.roi_w, self.roi_h = Wr, Hr
+        rows = []
+        for r in range(ROWS):
+            row = []
+            for c in range(COLS):
+                k = r * COLS + c
+                x, y = grid.slots[k]
+                sd = grid.side[k]
+                # те же границы окон, что и в исходном loot_metrics
+                xa = int(max(0, x - 1.3 * sd - x0r)); xb = int(min(Wr, x + 1.3 * sd - x0r))
+                ya = int(max(0, y - 0.6 * sd - y0r)); yb = int(min(Hr, y + 1.8 * sd - y0r))
+                if xb - xa < 4 or yb - ya < 4:
+                    continue
+                row.append((k, xa, xb, ya, yb, 1.0 / (float(sd) * float(sd))))
+            rows.append(row)
+
+        self.bands = []          # (k, dx, dy, ww, hh, inv, xa, ya, xb, yb)
+        self.band_starts = []    # верхняя строка полосы на холсте
+        self.band_xstarts = []   # x-начала окон полосы (для привязки компонент)
+        self.band_slots = []     # слоты окон полосы
+        self.band_invs = []      # 1/side^2 окон полосы
+        y = 0
+        max_w = 0
+        for row in rows:
+            if not row:
+                continue
+            ch = max(w[4] - w[3] for w in row)
+            wsum = sum(w[2] - w[1] + 1 for w in row)
+            max_w = max(max_w, wsum)
+            x = 0
+            xs, slots, invs = [], [], []
+            for k, xa, xb, ya, yb, inv in row:
+                ww, hh = xb - xa, yb - ya
+                self.bands.append((k, x, y, ww, hh, inv, xa, ya, xb, yb))
+                xs.append(x); slots.append(k); invs.append(inv)
+                x += ww + 1
+            self.band_starts.append(y)
+            self.band_xstarts.append(np.asarray(xs, dtype=np.intp))
+            self.band_slots.append(np.asarray(slots, dtype=np.intp))
+            self.band_invs.append(np.asarray(invs, dtype=np.float64))
+            y += ch + 1
+        self.band_starts = np.asarray(self.band_starts, dtype=np.intp)
+        self.canvas_h = max(1, y)
+        self.canvas_w = max(1, max_w)
+        # переиспользуемые буферы (один поток)
+        self.buf = np.zeros((self.canvas_h, self.canvas_w, 3), np.uint8)
+        self.gm = np.empty((self.canvas_h, self.canvas_w), np.uint8)
+        self.r1 = np.empty_like(self.gm)
+        self.r2 = np.empty_like(self.gm)
+        self.rm = np.empty_like(self.gm)
+        self.bm = np.empty_like(self.gm)
+
+
+def _loot_metrics_slow(evid: Evidence):
+    """Исходный поэлементный расчёт (запасной путь при несовпадении ROI)."""
     g = evid.grid
     hsv = evid.hsv
     x0r, y0r = g.roi[0], g.roi[1]
@@ -171,6 +268,66 @@ def loot_metrics(evid: Evidence):
             gold[k] = st[1:, cv2.CC_STAT_AREA].max() / (sd * sd)
         red[k] = float((((h <= 7) | (h >= 172)) & (s >= 140) & (v >= 110)).sum()) / (sd * sd)
         blue[k] = float(((h >= 90) & (h <= 130) & (s >= 90) & (v >= 80)).sum()) / (sd * sd)
+    return gold, red, blue
+
+
+def loot_metrics(evid: Evidence):
+    """Площади пятен лута у каждого пьедестала (в долях side²).
+
+    gold — самое большое жёлтое пятно (куча золота),
+    red  — красное (сердце), blue — синее (книга).
+    """
+    g = evid.grid
+    hsv = evid.hsv
+    H, W = hsv.shape[:2]
+    layout = getattr(g, '_loot_layout', None)
+    if layout is None:
+        layout = _LootLayout(g)
+        g._loot_layout = layout
+    if layout.roi_h != H or layout.roi_w != W:
+        return _loot_metrics_slow(evid)
+
+    canvas = layout.buf
+    canvas.fill(0)
+    for k, dx, dy, ww, hh, inv, xa, ya, xb, yb in layout.bands:
+        canvas[dy:dy + hh, dx:dx + ww] = hsv[ya:yb, xa:xb]
+
+    gold = np.zeros(N_SLOTS)
+    red = np.zeros(N_SLOTS)
+    blue = np.zeros(N_SLOTS)
+    cv2.inRange(canvas, _GOLD_LO, _GOLD_HI, layout.gm)
+    n, _, stats, _ = _cc_with_stats(layout.gm)
+    if n > 1:
+        top = stats[1:, cv2.CC_STAT_TOP]
+        left = stats[1:, cv2.CC_STAT_LEFT]
+        area = stats[1:, cv2.CC_STAT_AREA].astype(np.float64)
+        band = np.searchsorted(layout.band_starts, top, side='right') - 1
+        for b in range(len(layout.band_starts)):
+            sel = band == b
+            if not sel.any():
+                continue
+            xs = layout.band_xstarts[b]
+            win = np.searchsorted(xs, left[sel], side='right') - 1
+            ok = (win >= 0) & (win < len(xs))
+            if not ok.all():
+                sel_idx = np.flatnonzero(sel)[ok]
+                win = win[ok]
+            else:
+                sel_idx = np.flatnonzero(sel)
+            if sel_idx.size == 0:
+                continue
+            slot = layout.band_slots[b][win]
+            inv = layout.band_invs[b][win]
+            np.maximum.at(gold, slot, area[sel_idx] * inv)
+
+    cv2.inRange(canvas, _RED_LO1, _RED_HI1, layout.r1)
+    cv2.inRange(canvas, _RED_LO2, _RED_HI2, layout.r2)
+    cv2.bitwise_or(layout.r1, layout.r2, layout.rm)
+    cv2.inRange(canvas, _BLUE_LO, _BLUE_HI, layout.bm)
+    rm, bm = layout.rm, layout.bm
+    for k, dx, dy, ww, hh, inv, xa, ya, xb, yb in layout.bands:
+        red[k] = np.count_nonzero(rm[dy:dy + hh, dx:dx + ww]) * inv
+        blue[k] = np.count_nonzero(bm[dy:dy + hh, dx:dx + ww]) * inv
     return gold, red, blue
 
 
@@ -217,30 +374,107 @@ def bag_anchor(k):
     return 0.6685 - 0.0807 * c, 0.7067 - 0.1039 * r
 
 
+def _gold_pair_hsv(hsv, anchor=None):
+    """(gold с привязкой к месту, gold без привязки) из одной HSV-картинки.
+
+    Один inRange + один CCL на патч; фильтры те же, что в patch_metrics.
+    """
+    gm = cv2.inRange(hsv, _GOLD_LO, _GOLD_HI)
+    n, _, st, cen = _cc_with_stats(gm)
+    a = PATCH_SIDE * PATCH_SIDE
+    gold_anchor = 0.0
+    gold_free = 0.0
+    for i in range(1, n):
+        # Куча золота у мешка компактная (≈0.2-0.33 x 0.13-0.25 окна).
+        # Жёлтые части героя (плюмаж, оружие) длиннее/шире — не считаем.
+        w_ = st[i, cv2.CC_STAT_WIDTH] / PATCH_W
+        h_ = st[i, cv2.CC_STAT_HEIGHT] / PATCH_H
+        if w_ > GOLD_MAX_W or h_ > GOLD_MAX_H or not (0.6 <= w_ / max(h_, 1e-3) <= 2.8):
+            continue
+        ar = float(st[i, cv2.CC_STAT_AREA]) / a
+        if ar > gold_free:
+            gold_free = ar
+        if anchor is not None and (abs(cen[i][0] / PATCH_W - anchor[0]) > ANCHOR_TOL
+                                   or abs(cen[i][1] / PATCH_H - anchor[1]) > ANCHOR_TOL):
+            continue
+        if ar > gold_anchor:
+            gold_anchor = ar
+    return (gold_anchor if anchor is not None else gold_free), gold_free
+
+
+def _patch_metrics_full(patch: np.ndarray, anchor=None):
+    """(gold_anchor, gold_free, red, blue) одного окна за один проход."""
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    gold, gold_free = _gold_pair_hsv(hsv, anchor)
+    a = PATCH_SIDE * PATCH_SIDE
+    r1 = cv2.inRange(hsv, _RED_LO1, _RED_HI1)
+    r2 = cv2.inRange(hsv, _RED_LO2, _RED_HI2)
+    red = float(cv2.countNonZero(r1) + cv2.countNonZero(r2)) / a
+    blue = float(cv2.countNonZero(cv2.inRange(hsv, _BLUE_LO, _BLUE_HI))) / a
+    return gold, gold_free, red, blue
+
+
 def patch_metrics(patch: np.ndarray, anchor=None):
     """(gold, red, blue) одного окна лута в долях side².
 
     anchor=(x, y) — ожидаемое место кучи золота: тогда считаем только кучу
     рядом с ним (жёлтые части героев в стороне не мешают)."""
-    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-    h, s, v = cv2.split(hsv)
-    a = PATCH_SIDE * PATCH_SIDE
-    gm = ((h >= 10) & (h <= 34) & (s >= 90) & (v >= 105)).astype(np.uint8)
-    n, _, st, cen = cv2.connectedComponentsWithStats(gm, 8)
-    gold = 0.0
-    for i in range(1, n):
-        # Куча золота у мешка компактная (≈0.2-0.33 x 0.13-0.25 окна).
-        # Жёлтые части героя (плюмаж, оружие) длиннее/шире — не считаем.
-        w_, h_ = st[i, cv2.CC_STAT_WIDTH] / PATCH_W, st[i, cv2.CC_STAT_HEIGHT] / PATCH_H
-        if w_ > GOLD_MAX_W or h_ > GOLD_MAX_H or not (0.6 <= w_ / max(h_, 1e-3) <= 2.8):
-            continue
-        if anchor is not None and (abs(cen[i][0] / PATCH_W - anchor[0]) > ANCHOR_TOL
-                                   or abs(cen[i][1] / PATCH_H - anchor[1]) > ANCHOR_TOL):
-            continue
-        gold = max(gold, float(st[i, cv2.CC_STAT_AREA]) / a)
-    red = float((((h <= 7) | (h >= 172)) & (s >= 140) & (v >= 110)).sum()) / a
-    blue = float(((h >= 90) & (h <= 130) & (s >= 90) & (v >= 80)).sum()) / a
+    gold, _, red, blue = _patch_metrics_full(patch, anchor)
     return gold, red, blue
+
+
+def _median_u8(stack: np.ndarray) -> np.ndarray:
+    """Попиксельная медиана uint8-стека (n,H,W,C) == np.median(...).astype(uint8)."""
+    n = stack.shape[0]
+    if n % 2 == 1:
+        return np.partition(stack, n // 2, axis=0)[n // 2].copy()
+    part = np.partition(stack, (n // 2 - 1, n // 2), axis=0)
+    out = part[n // 2 - 1].astype(np.uint16)
+    out += part[n // 2]
+    out >>= 1
+    return out.astype(np.uint8)
+
+
+def _median_batch_u8(arr: np.ndarray) -> np.ndarray:
+    """Медиана по оси 1 стека (k,m,H,W,C) — пачкой для нескольких окон."""
+    m = arr.shape[1]
+    if m == 1:
+        return arr[:, 0].copy()
+    if m % 2 == 1:
+        return np.partition(arr, m // 2, axis=1)[:, m // 2].copy()
+    part = np.partition(arr, (m // 2 - 1, m // 2), axis=1)
+    out = part[:, m // 2 - 1].astype(np.uint16)
+    out += part[:, m // 2]
+    out >>= 1
+    return out.astype(np.uint8)
+
+
+def _window_gold(stack: np.ndarray, anchor=None):
+    """gold по 5 временным отрезкам показа: медиана отрезка -> patch_metrics."""
+    n = stack.shape[0]
+    q, r = divmod(n, 5)
+    H, W, C = stack.shape[1:]
+    wins = []
+    if r:
+        meds = _median_batch_u8(stack[:r * (q + 1)].reshape(r, q + 1, H, W, C))
+        for j in range(r):
+            hsv = cv2.cvtColor(np.ascontiguousarray(meds[j]), cv2.COLOR_BGR2HSV)
+            wins.append(_gold_pair_hsv(hsv, anchor)[0])
+    if 5 - r:
+        meds = _median_batch_u8(stack[r * (q + 1):].reshape(5 - r, q, H, W, C))
+        for j in range(5 - r):
+            hsv = cv2.cvtColor(np.ascontiguousarray(meds[j]), cv2.COLOR_BGR2HSV)
+            wins.append(_gold_pair_hsv(hsv, anchor)[0])
+    return wins
+
+
+def _clean_fraction(stack: np.ndarray, med: np.ndarray) -> float:
+    """Доля кадров, где слот виден чисто (отличие от медианы ниже порога)."""
+    # |a - b| == max(a,b) - min(a,b) в uint8: без приведения всего стека к int16.
+    diff = (np.maximum(stack, med).sum(axis=(1, 2, 3), dtype=np.uint32)
+            - np.minimum(stack, med).sum(axis=(1, 2, 3), dtype=np.uint32))
+    d = diff.astype(np.float64) / stack[0].size
+    return float((d < max(6.0, 1.5 * float(np.median(d)))).mean())
 
 
 class LootAccumulator:
@@ -264,6 +498,11 @@ class LootAccumulator:
     SAMPLE_EVERY_S = 1.0 / 6.0
     MAX_SAMPLES = 40
     MIN_SAMPLES = 3
+    # На finalize слоты, посчитанные на текущем поколении выборки и отстающие
+    # не больше чем на столько сэмплов, не пересчитываются: их метрики уже
+    # практически финальны (разница ≤ пары сэмплов), а полный пересчёт всех 24
+    # слотов на кадре падения ящиков — это сотни миллисекунд.
+    FINALIZE_MAX_STALENESS = 3
 
     def __init__(self, n_big=12, n_heart=1):
         self.n_big = int(n_big) if n_big else 0
@@ -277,19 +516,28 @@ class LootAccumulator:
         self.clean = np.zeros(N_SLOTS)
         self._fresh = np.zeros(N_SLOTS, bool)
         self._rr = 0
+        # версия выборки слота: (поколение, число сэмплов) на момент расчёта
+        self._gen = 0
+        self._slot_gen = np.full(N_SLOTS, -1, dtype=np.int64)
+        self._slot_n = np.zeros(N_SLOTS, dtype=np.int64)
 
     @property
     def frames(self):
         return len(self.samples)
 
+    def sample_due(self, t):
+        """Пора ли брать новый сэмпл показа (6 Гц)."""
+        return t - self._last_t >= self.SAMPLE_EVERY_S * 0.98
+
     def feed_frame(self, frame, grid, t):
         """Добавить кадр (если пора) и обновить медиану одного слота."""
-        if t - self._last_t >= self.SAMPLE_EVERY_S * 0.98:
+        if self.sample_due(t):
             self._last_t = t
             self.samples.append(loot_patches(frame, grid))
             if len(self.samples) > self.MAX_SAMPLES:
                 del self.samples[0:len(self.samples):2]      # прореживаем равномерно
                 self.SAMPLE_EVERY_S *= 2
+                self._gen += 1
             self._fresh[:] = False
         if self.samples:
             k = self._rr % N_SLOTS
@@ -300,31 +548,35 @@ class LootAccumulator:
         stack = np.stack([s[k] for s in self.samples])
         n = len(stack)
         anchor = bag_anchor(k)
-        med = np.median(stack, axis=0).astype(np.uint8)
+        med = _median_u8(stack)
         self.median[k] = med
-        full = patch_metrics(med, anchor)
-        self.full_gold[k] = full[0]
-        self.free_gold[k] = patch_metrics(med)[0]
-        gold = full[0]
+        full_g, free_g, red, blue = _patch_metrics_full(med, anchor)
+        self.full_gold[k] = full_g
+        self.free_gold[k] = free_g
+        gold = full_g
         if n >= 10:
             # Медианы по 5 отрезкам показа, берём ВТОРУЮ по величине кучу золота:
             # мешок лежит весь показ (виден минимум в двух отрезках, даже если
             # половину времени его закрывал баннер или герой), а герой, простоявший
             # на слоте один отрезок, второй раз не попадётся.
-            wins = [patch_metrics(np.median(stack[ix], axis=0).astype(np.uint8), anchor)[0]
-                    for ix in np.array_split(np.arange(n), 5)]
+            wins = _window_gold(stack, anchor)
             gold = float(np.sort(wins)[-2])
-        self.metrics[k] = (gold, full[1], full[2])
+        self.metrics[k] = (gold, red, blue)
         if n >= 3:
-            d = np.abs(stack.astype(np.int16) - med.astype(np.int16)).mean(axis=(1, 2, 3))
-            self.clean[k] = float((d < max(6.0, 1.5 * float(np.median(d)))).mean())
+            self.clean[k] = _clean_fraction(stack, med)
         else:
             self.clean[k] = 0.5
         self._fresh[k] = True
+        self._slot_gen[k] = self._gen
+        self._slot_n[k] = n
 
     def finalize(self):
+        if not self.samples:
+            return
+        n = len(self.samples)
         for k in range(N_SLOTS):
-            if not self._fresh[k] and self.samples:
+            if (self._slot_gen[k] != self._gen
+                    or n - int(self._slot_n[k]) > self.FINALIZE_MAX_STALENESS):
                 self._update_slot(k)
 
     def classify(self, full=False):

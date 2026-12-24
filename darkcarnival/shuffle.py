@@ -34,6 +34,7 @@ MAX_BURST_S = 3.0         # дольше — это не перемешиван�
 W_ACCEPT = 0.36           # минимальный вес пары
 MIN_PAIRS = 2             # волна без обменов не считается
 W_STRONG = 0.55           # пара принимается, даже если слот «не пустел» (закрыл герой)
+W_LONELY = 0.28           # добивание пары из двух одиноких соседей (ниже W_ACCEPT)
 
 
 def _neighbours(i, j):
@@ -92,11 +93,19 @@ class BurstDecoder:
         self._q2 = grid.to_small(q2.reshape(-1, 2))
         self._h1 = 0.30 * grid.side_at_y(q1.reshape(-1, 2)[:, 1]) * grid.k
         self._h2 = 0.30 * grid.side_at_y(q2.reshape(-1, 2)[:, 1]) * grid.k
+        # Индексы интегральной карты крышек не зависят от кадра — считаем один
+        # раз; _accumulate берёт box_mean_at вместо повторных round/clip на кадре.
+        self._map_shape = (grid.small_h, grid.small_w)
+        self._idx1 = Evidence._box_indices(self._q1, self._h1, grid.small_w, grid.small_h)
+        self._idx2 = Evidence._box_indices(self._q2, self._h2, grid.small_w, grid.small_h)
         self.reset()
 
-    def reset(self):
+    def reset(self, classes=None):
         self.content = list(range(N_SLOTS))   # content[slot] = исходный слот, чей лут сейчас тут
-        self.slot_conf = np.ones(N_SLOTS)      # уверенность, что content[slot] верен
+        # классы лута исходных слотов (reveal); None — неизвестны, тогда любой
+        # возможный пропущенный обмен считается способным изменить метку
+        self.classes = list(classes) if classes is not None else None
+        self.slot_conf = np.ones(N_SLOTS)      # уверенность, что метка слота верна
         self.bursts = []                       # разобранные волны
         self.in_burst = False
         self.last_burst_end = None
@@ -152,8 +161,14 @@ class BurstDecoder:
         return None
 
     def _accumulate(self, evid):
-        m1 = evid.box_mean(self._q1, self._h1)
-        m2 = evid.box_mean(self._q2, self._h2)
+        if (isinstance(evid, Evidence)
+                and evid.map.shape == self._map_shape
+                and evid.ii.shape == (self._map_shape[0] + 1, self._map_shape[1] + 1)):
+            m1 = evid.box_mean_at(self._idx1)
+            m2 = evid.box_mean_at(self._idx2)
+        else:
+            m1 = evid.box_mean(self._q1, self._h1)
+            m2 = evid.box_mean(self._q2, self._h2)
         np.maximum(self._cov, np.minimum(m1, m2), out=self._cov)
 
     def _finish(self, t):
@@ -179,29 +194,88 @@ class BurstDecoder:
         pairs = best_matching(W, allowed)
         if len(pairs) < MIN_PAIRS:
             return 'void'          # ящики пропадали, но обменов нет (герои, открытие)
+        matched = {k for p in pairs for k in p}
+        lonely = [k for k in range(N_SLOTS) if vac[k] and k not in matched]
+        # классы лута по слотам до обменов: по ним видно, может ли пропущенный
+        # обмен вообще изменить метку (обмен однотипных ящиков метки не меняет)
+        cls = [self.classes[c] for c in self.content] if self.classes is not None else None
+        # Два одиноких соседа — почти наверняка недосмотренная пара (герой закрыл
+        # середину, кадры 30 FPS): добиваем её, если вес не совсем нулевой.
+        completed_pair = None
+        if (len(pairs) < 10 and len(lonely) == 2
+                and _neighbours(lonely[0], lonely[1])
+                and not self.excluded[lonely[0]] and not self.excluded[lonely[1]]
+                and W[lonely[0], lonely[1]] >= W_LONELY):
+            completed_pair = (lonely[0], lonely[1])
+            pairs = sorted(pairs + [completed_pair])
+            matched.update(completed_pair)
+            lonely = []
         pair_conf = self._pair_conf(W, pairs)
         for (i, j), c in zip(pairs, pair_conf):
+            if (i, j) == completed_pair and cls is not None and cls[i] == cls[j]:
+                # у добранной пары обмен однотипного лута не меняет метки —
+                # не занижаем уверенность меток из-за сомнительной идентичности
+                c = 1.0
             self.content[i], self.content[j] = self.content[j], self.content[i]
             ci, cj = self.slot_conf[i], self.slot_conf[j]
             self.slot_conf[i], self.slot_conf[j] = min(cj, c), min(ci, c)
-        matched = {k for p in pairs for k in p}
-        lonely = [k for k in range(N_SLOTS) if vac[k] and k not in matched]
-        for k in lonely:
-            # ящик уезжал, но пару ему не нашли: его содержимое под вопросом
-            self.slot_conf[k] = min(self.slot_conf[k], 0.3)
+        # Одинокий ящик уезжал, а пару ему не нашли. Метка под вопросом только
+        # тогда, когда пропущенный обмен мог поменять класс лута.
+        def nb_slots(k):
+            return [j for j in range(N_SLOTS) if _neighbours(k, j) and not self.excluded[j]]
+
+        def label_safe(k):
+            if cls is None:
+                return False
+            nbs = nb_slots(k)
+            return bool(nbs) and all(cls[j] == cls[k] for j in nbs)
+
+        # Два одиноких соседа — это недобранная пара: либо обмен между ними
+        # однотипен (метки не меняются), либо обе метки под вопросом. Если же
+        # одинокий слот один (партнёр не «просел» — закрыт героем или выпал
+        # из кадров), под вопросом и его разнотипные соседи, но не вся статика.
+        lonely_pair = (len(lonely) == 2 and _neighbours(lonely[0], lonely[1])
+                       and not self.excluded[lonely[0]] and not self.excluded[lonely[1]])
+        safe_lonely = set()
+        partner_taint = set()
+        if lonely_pair:
+            li, lj = lonely
+            if cls is not None and cls[li] == cls[lj]:
+                safe_lonely.update(lonely)
+            else:
+                for k in lonely:
+                    self.slot_conf[k] = min(self.slot_conf[k], 0.3)
+        else:
+            for k in lonely:
+                if label_safe(k):
+                    safe_lonely.add(k)
+                    continue
+                self.slot_conf[k] = min(self.slot_conf[k], 0.3)
+                if cls is not None:
+                    for j in nb_slots(k):
+                        if j in matched or j in lonely:
+                            continue
+                        if cls[j] != cls[k]:
+                            partner_taint.add(j)
         # Каждая волна — одинаковое число пар (в записях 10 пар + 4 стоят).
         # Нашли меньше — часть обменов не увидели (герой закрыл, пропали кадры):
-        # все неразобранные ящики, которые за волну хоть раз «проседали», под вопросом.
+        # под вопросом неразобранные ящики, которые за волну «проседали», и
+        # разнотипные соседи одиноких. Однотипные соседи метку не меняют.
         expected = int(np.median([len(b['pairs']) for b in self.bursts])) if len(self.bursts) >= 2 else 10
         uncertain = []
         if len(pairs) < expected:
             for k in range(N_SLOTS):
                 if k in matched or self.excluded[k]:
                     continue
-                # просел за волну, или сосед «одинокого» (его пара — кто-то из соседей)
-                if self._minocc[k] < 0.6 or any(_neighbours(k, j) for j in lonely):
-                    self.slot_conf[k] = min(self.slot_conf[k], 0.35)
-                    uncertain.append(k)
+                if k in safe_lonely:
+                    continue
+                if not (k in lonely or k in partner_taint or self._minocc[k] < 0.6):
+                    continue
+                if k not in lonely and k not in partner_taint and label_safe(k):
+                    safe_lonely.add(k)
+                    continue
+                self.slot_conf[k] = min(self.slot_conf[k], 0.35)
+                uncertain.append(k)
         weights = [float(W[i, j]) for i, j in pairs]
         # уверенность волны: все пустевшие слоты разобраны + запас по весу
         margin = self._margin(W, pairs)

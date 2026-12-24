@@ -441,6 +441,21 @@ class ConfigTests(unittest.TestCase):
 
     # ---- repo config protection --------------------------------------
 
+    def test_check_updates_default_and_disabled_in_config(self):
+        self.assertIs(config.default_config()['check_updates'], True)
+        self._write_json(self.user_config, {'version': 3, 'check_updates': False})
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg = config.load(self.base)
+        self.assertIs(cfg['check_updates'], False)
+        # старый конфиг без поля получает значение по умолчанию True
+        self._write_json(self.user_config, {'version': 3, 'fps': 120})
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg2 = config.load(self.base)
+        self.assertEqual(cfg2['fps'], 120)
+        self.assertIs(cfg2['check_updates'], True)
+
     def test_repo_config_not_touched(self):
         # config.json is not tracked in the repository (it lives in the
         # per-user directory). Emulate a legacy config.json next to the

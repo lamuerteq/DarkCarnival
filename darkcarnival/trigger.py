@@ -145,7 +145,9 @@ def timer_state(frame) -> str:
     # Подпись «SIDESHOW N» + «Спасайтесь!» / «Escape!» — мини-игра закончилась.
     # Английское «Escape!» уже русского «Спасайтесь!» (ширина ~53), поэтому его
     # отличаем от цифр по числу групп знаков: у цифр 3–4, у слова 6–7.
-    if label >= 0.15 and 46 <= extent <= 118 and dark >= 0.35 and glyphs >= 5:
+    # Белый курсор мыши поверх цифр «0:40» даёт лишнюю группу знаков (5) и
+    # ширину 62–75 — это НЕ конец игры, поэтому порог glyphs >= 6.
+    if label >= 0.15 and 46 <= extent <= 118 and dark >= 0.35 and glyphs >= 6:
         return END
     if label >= 0.15 and 20 <= extent <= 62 and dark >= 0.45:
         return DIGITS
@@ -174,7 +176,13 @@ class GameTrigger:
     """
 
     PANEL_EVERY_S = 0.5
-    TIMER_EVERY_S = 0.1
+    # 0.06, а не 0.1: на 30 к/с (шаг 1/30 с) табличка TITLE иногда держится
+    # всего 4 кадра (0.133 с). При 0.1 с с плавающей погрешностью второй опрос
+    # мог прийти на 4-й кадр (9.533 вместо 9.5) и короткий TITLE терялся.
+    # С 0.06 с на 30 к/с опрос идёт каждые 2 кадра (0.0667 с) — любые 4 кадра
+    # TITLE подряд дают минимум 2 проверки; на 60 к/с — каждые 4 кадра.
+    TIMER_EVERY_S = 0.06
+    _EPS = 1e-6             # допуск на погрешность float при сравнении времени
     PANEL_ON = 2            # столько проверок подряд с панелью → ARMED
     PANEL_GONE_S = 8.0      # панели нет столько → обратно в IDLE
     DIGITS_MIN = 2          # цифры видели хотя бы столько раз…
@@ -198,14 +206,14 @@ class GameTrigger:
 
     def due(self, t) -> bool:
         """Нужен ли этот кадр (чтобы не тратить процессор в простое)."""
-        if t - self._panel_at >= self.PANEL_EVERY_S:
+        if t - self._panel_at >= self.PANEL_EVERY_S - self._EPS:
             return True
-        return self.stage == ARMED and t - self._timer_at >= self.TIMER_EVERY_S
+        return self.stage == ARMED and t - self._timer_at >= self.TIMER_EVERY_S - self._EPS
 
     def update(self, frame, t):
         ev = None
         panel_checked = False           # self.panel снят с этого же кадра
-        if t - self._panel_at >= self.PANEL_EVERY_S:
+        if t - self._panel_at >= self.PANEL_EVERY_S - self._EPS:
             panel_checked = True
             self._panel_at = t
             self.panel = panel_visible(frame)
@@ -223,7 +231,7 @@ class GameTrigger:
                   and t - self._panel_seen_t >= self.PANEL_GONE_S):
                 self.stage = IDLE
                 return 'idle'
-        if self.stage == ARMED and t - self._timer_at >= self.TIMER_EVERY_S:
+        if self.stage == ARMED and t - self._timer_at >= self.TIMER_EVERY_S - self._EPS:
             self._timer_at = t
             st = timer_state(frame)
             self.timer = st

@@ -98,6 +98,10 @@ _SIM_SEED = 0x0C0FFEE
 # is trusted as-is: the static / translation-vote / global-similarity fallbacks
 # only ever add a crate or two on such frames and cost most of the frame time.
 _PRIMARY_COMMIT_MIN = 15
+# В фазе покоя (SETTLED/OPENING) основной трек можно принимать раньше, но
+# только пока видно достаточно ящиков: на 4-8 ящиках у края поля возможна
+# периодическая подмена lock'а, и полная лестница гипотез надёжнее.
+_STEADY_EARLY_MIN = 10
 
 # Steady-state detection window around the projected slots, in max lid sides.
 # If the primary fit is weak or lost, update() retries on the full frame.
@@ -249,6 +253,10 @@ class CrateTracker:
         self._state: TrackerState = _empty_state()
         # Last update had a trusted primary lock -> try the ROI fast path next.
         self._roi_hint = False
+        # Подсказка от живого режима: фаза покоя (SETTLED/OPENING), ящики
+        # стоят на местах и только исчезают. В ней ранний commit основного
+        # трека разрешён и при <15 видимых ящиках (см. _early_ok).
+        self.steady_hint = False
 
     # ------------------------------------------------------------------ API
 
@@ -296,6 +304,7 @@ class CrateTracker:
                 pred = self._predict(self._H)
             except cv2.error:
                 pred = None
+        was_trusted = bool(self._roi_hint)
 
         # 0) Steady-state fast path: detect only inside the predicted field
         #    window and commit a strong, non-jumping primary fit at once.  Any
@@ -315,7 +324,8 @@ class CrateTracker:
                     res = self._solve(pred[0], pred[1], rcand[0], rcand[1],
                                       rcand[2], ref_scale)
                     if (res is not None
-                            and self._early_ok(res[0], res[1].count, ref_scale)):
+                            and self._early_ok(res[0], res[1].count, ref_scale,
+                                               trusted=True, steady=self.steady_hint)):
                         self._roi_hint = True
                         return self._commit(*res)
 
@@ -345,7 +355,8 @@ class CrateTracker:
                         return self._commit(*res)
                     primary_jumped = self._jumped(res[0], ref_scale)
                     # Trusted primary lock: skip the expensive fallbacks.
-                    if self._early_ok(res[0], best[0], ref_scale):
+                    if self._early_ok(res[0], best[0], ref_scale,
+                                      trusted=was_trusted, steady=self.steady_hint):
                         self._roi_hint = True
                         return self._commit(*res)
 
@@ -401,8 +412,8 @@ class CrateTracker:
 
         if best is None:
             return self._fail()
-        self._roi_hint = bool(best[0] >= _PRIMARY_COMMIT_MIN
-                              and not primary_jumped)
+        early_min = _STEADY_EARLY_MIN if self.steady_hint else _PRIMARY_COMMIT_MIN
+        self._roi_hint = bool(best[0] >= early_min and not primary_jumped)
         return self._commit(*best[2])
 
     # ------------------------------------------------------------- internals
@@ -431,9 +442,19 @@ class CrateTracker:
         )
 
     def _early_ok(self, new_H: np.ndarray, count: int,
-                  ref_scale: float) -> bool:
-        """Whether the primary fit is safe for the early-commit shortcut."""
-        if count < _PRIMARY_COMMIT_MIN:
+                  ref_scale: float, trusted: bool = False,
+                  steady: bool = False) -> bool:
+        """Whether the primary fit is safe for the early-commit shortcut.
+
+        A strong fit (>= _PRIMARY_COMMIT_MIN crates) is trusted as before.
+        In steady phases (SETTLED/OPENING, ``steady=True``) crates stay on
+        their slots and only disappear, so a trusted previous lock whose
+        primary fit still covers >= min_visible crates with a small step is
+        safe even below _PRIMARY_COMMIT_MIN: the full recovery ladder would
+        only re-run static/voting/similarity hypotheses for nothing.
+        """
+        low_ok = trusted and steady and count >= _STEADY_EARLY_MIN
+        if count < _PRIMARY_COMMIT_MIN and not low_ok:
             return False
         prev_pts = _project(self._H, self._nominal)
         new_pts = _project(new_H, self._nominal)
@@ -528,9 +549,11 @@ class CrateTracker:
             if int((s < _LID_S_LO).sum()) * 100 < s_lo_min * npx:
                 continue
             bgrr = bgr[y:y + hh, x:x + ww][sub]
-            g_p = bgrr[:, 1].astype(np.int16)
-            pink = ((bgrr[:, 2].astype(np.int16) >= g_p - 1)
-                    & (bgrr[:, 0].astype(np.int16) >= g_p - 1))
+            g_p = bgrr[:, 1]
+            r_p = bgrr[:, 2]
+            b_p = bgrr[:, 0]
+            pink = ((r_p >= g_p) | (r_p == (g_p - np.uint8(1)))) & (
+                (b_p >= g_p) | (b_p == (g_p - np.uint8(1))))
             if int(pink.sum()) * 100 < pink_min * npx:
                 continue
             picked.append(k)

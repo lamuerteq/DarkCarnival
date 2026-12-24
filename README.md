@@ -208,6 +208,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 | `loot_counts` | `{"big": 12, "heart": 1}` — сколько мешков 500 и сердец в раздаче (так в обеих записях) |
 | `after_game` | `"wait"` — ждать следующую игру; `"exit"` — выйти; `"menu"` — вернуться в меню (только через файл) |
 | `close_after_unlock_s` | `60` — резервное завершение текущей сессии после разблокировки, с |
+| `check_updates` | `true` — фоновая проверка обновлений на GitHub при запуске; `false` — выключить (также `DC_NO_UPDATE_CHECK=1` / `DC_UPDATE_CHECK=0`) |
 | `capture` | `"auto"` — bettercam с переходом на mss при сбое; `"mss"` / `"bettercam"` — вручную (только через файл) |
 | `grid_x` / `grid_y` | Сохранённые координаты окна-сетки на рабочем столе; меняются при перетаскивании |
 
@@ -234,6 +235,8 @@ ESP-оверлея и захвата по-прежнему нужен безра
 яркость ±15 %): 28 прогонов, 27 точно; в одном (запись 2, потеря 67 % кадров)
 две ошибки последней волны — оба слота помечены «?». Отрезки без старта игры
 (обратный отсчёт, конец игры, нет панели) не запускают ни игру, ни блокировку.
+Разметка трёх игр от 24.12 — `tools/ground_truth_2026-12-24_*.json`
+(`tools/eval.py` — харнесс оценки); на 720p30 перемешивание даёт 70/70 пар.
 
 Старт в фоновом режиме требует совпадения **в одном кадре** подтверждённой
 панели «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» и смены верхнего таймера с цифр на
@@ -297,7 +300,7 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 ## Публикация релиза
 
 Пошаговая инструкция: [docs/PUBLISH.md](docs/PUBLISH.md).
-После первого push тег **`v1.2.3`** запускает Windows-тесты на Python 3.12 и 3.13,
+После первого push тег **`v1.2.4`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его
@@ -318,6 +321,42 @@ crates are visible; it shows ♥ / 500 labels during the shuffle by the current
 tracked map, highlights the top-3 picks after 7 waves, marks low confidence
 with “?” and dims/crosses out opened crates; slots with OTHER/UNKNOWN get only
 a subtle outline. Recognition logic is unchanged (`Session` / `Watcher`).
+
+**Confidence indicator (v1.2.4).** Confidence comes from the session’s
+`slot_conf`. In the grid, every ♥/500 slot shows a percent and a colored bar
+(green ≥80 %, gold ≥60 %, red <60 %); below 60 % it stays “?”. Top-3 picks show
+the percent (e.g. `♥ #7 94%`), and stats show the average `уверенность NN%`.
+In the ESP overlay the label includes the percent (`♥ 94%` / `500 82%`) with a
+thin confidence bar under the crate; colors and “?” follow the same rules.
+No percents are shown in the REVEAL preview.
+
+**Update check at startup (v1.2.4).** On launch the app silently queries the
+latest GitHub Release (`lamuerteq/DarkCarnival/releases/latest`) in a background
+thread with a short timeout: startup is never blocked, and offline/network
+errors fail silently. If a newer version exists, a yellow notice
+`Доступно обновление: vX (у вас vY) — URL` appears in the banner and console.
+Disable with `check_updates: false` in `config.json` or the environment
+variables `DC_NO_UPDATE_CHECK=1` / `DC_UPDATE_CHECK=0`; `DC_UPDATE_API` is an
+optional internal API-URL override (tests/mirrors).
+
+**Reliability and performance (v1.2.4).** Watcher/Session CPU use dropped by
+20–32 % (REVEAL ~24→14 ms): loot metrics update at ~20 Hz with an optimized
+path, camera-motion work is skipped when the camera is settled, and
+BurstDecoder and steady-mode tracking are faster (~1.3–1.9×); accuracy on the
+reference recordings is unchanged. A false END from the cursor hovering over
+the timer is fixed (END needs ≥6 glyphs plus a 0.3 s hold); TITLE timer polling
+is 0.06 s and robust at 30 fps. At 30 fps the shuffle now completes the lone
+pair correctly (`(9,16)` in wave 4) with fewer confidence-taint false “?” on
+same-class swaps — 70/70 pairs at 720p30; Russian and English UI supported.
+Ground truth for three games (2026-12-24) is in
+`tools/ground_truth_2026-12-24_*.json`; `tools/eval.py` is the evaluation
+harness.
+
+**Known limitations.** New arenas and a moving camera (e.g. recording 12-03-03
+with a shifted arena and camera pan between reveal and shuffle) are still not
+supported by the fixed-grid `Session` core; the next big step is unified camera
+registration/auto-calibration. Opening detection can briefly false-trigger when
+the hero stands on an intact crate (replay5).
 Windows (self-contained exe or source with Python 3.10+); Russian and English UI. Screen pixels only: no game-memory access,
 injection, auto-clicking or automated input. It only **blocks the user's mouse**
 during reveal/shuffle; **F8 releases immediately**, with a 30-second limit and a
@@ -371,7 +410,13 @@ but no longer used or written. No `config.json` is stored in the repository
 (pixel-rounded positions, labels, picks, opened crates, HUD); identical frames
 skip the redraw. The crate tracker runs only in game phases (loot reveal,
 shuffle, post-wave pause, opening) at ~30 Hz, not while idle or outside the
-game. After 7 waves the map is frozen: crate contents never change after the
-shuffle finishes, only opened/disappeared crates are tracked, and the mouse is
-released.
+game. Since v1.2.4 Watcher/Session CPU use is down 20–32 % (REVEAL ~24→14 ms):
+loot metrics update at ~20 Hz, camera motion is skipped when settled,
+BurstDecoder and steady-mode tracking are faster (~1.3–1.9×), and accuracy on
+references is unchanged. After 7 waves the map is frozen: crate contents never
+change after the shuffle finishes, only opened/disappeared crates are tracked,
+and the mouse is released. Fail-silent startup update checks
+(`check_updates`, `DC_NO_UPDATE_CHECK=1`, `DC_UPDATE_CHECK=0`) run in the
+background and never block launch; fixed-grid arenas only (moving camera/arena
+and auto-calibration remain future work).
 MIT license, copyright 2026 muerte.

@@ -10,10 +10,11 @@ from darkcarnival import config, trigger
 from darkcarnival.session import IDLE as PH_IDLE, SETTLED as PH_SETTLED, SHUFFLE as PH_SHUFFLE
 from darkcarnival.trigger import ARMED, DIGITS, END, GAME, IDLE, TITLE
 from darkcarnival.vision import Grid
-from darkcarnival.watcher import Watcher
+from darkcarnival.watcher import END_HOLD_S, Watcher
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 DT = 0.05
+END_HOLD_DRIVE = END_HOLD_S + DT      # серия кадров END, перекрывающая END_HOLD_S
 
 
 def _img(name):
@@ -142,7 +143,7 @@ class WatcherGateTests(unittest.TestCase):
         old = w.session
         self.assertTrue(old.mouse_locked)
         with patch('darkcarnival.watcher.timer_state', return_value=END):
-            res = w.update(frame(False, None), t + 0.3)
+            t, res = drive(w, frame(False, None), t + 0.3, END_HOLD_DRIVE)
         self.assertEqual(w.stage, IDLE)
         self.assertEqual(res.stage, IDLE)
         self.assertEqual(res.phase, PH_IDLE)
@@ -179,7 +180,7 @@ class WatcherGateTests(unittest.TestCase):
         self.assertTrue(old.paused)
         self.assertFalse(old.mouse_locked)
         with patch('darkcarnival.watcher.timer_state', return_value=END):
-            res = w.update(frame(False, None), 40.0)
+            _, res = drive(w, frame(False, None), 40.0, END_HOLD_DRIVE)
         self.assertEqual(w.games, 1)
         self.assertIs(w.last_game, old)
         self.assertTrue(old.finished)
@@ -200,7 +201,7 @@ class WatcherGateTests(unittest.TestCase):
         start_mock(w, t=0.0)
         old = w.session
         with patch('darkcarnival.watcher.timer_state', return_value=END):
-            res = w.update(frame(False, None), 0.3)
+            _, res = drive(w, frame(False, None), 0.0, END_HOLD_DRIVE)
         self.assertTrue(w.finished)
         self.assertTrue(res.finished)
         self.assertEqual(w.games, 1)
@@ -221,13 +222,12 @@ class WatcherGateTests(unittest.TestCase):
         self.assertEqual(w.stage, GAME)
         first = w.session
         with patch('darkcarnival.watcher.timer_state', return_value=END):
-            w.update(frame(False, None), t + 0.3)
+            t, _ = drive(w, frame(False, None), t + 0.3, END_HOLD_DRIVE)
         self.assertEqual(w.stage, IDLE)
         self.assertEqual(w.games, 1)
         self.assertIs(w.last_game, first)
         second = w.session
         self.assertIsNot(second, first)
-        t += 0.3
         t, _ = drive(w, frame(True, 'timer_digits'), t, 2.0)
         self.assertEqual(w.stage, ARMED)
         self.assertIs(w.session, second)
@@ -314,7 +314,17 @@ class WatcherGateTests(unittest.TestCase):
         self.assertTrue(trigger.panel_visible(end_f))
         self.assertEqual(trigger.timer_state(end_f), END)
         with patch.object(old, 'update', wraps=old.update) as su:
+            # Первый кадр END только запускает удержание: сессию не трогаем,
+            # ложный старт на 15 с не срабатывает, но и конца игры ещё нет.
             res = w.update(end_f, 15.25)
+            self.assertEqual(w.stage, GAME)
+            self.assertFalse(old.aborted)
+            self.assertFalse(old.finished)
+            t = 15.25 + DT
+            limit = 15.25 + END_HOLD_DRIVE
+            while t < limit - 1e-9:
+                res = w.update(end_f, t)
+                t += DT
             su.assert_not_called()        # END обработан до Session.update
         self.assertFalse(old.aborted)
         self.assertTrue(old.finished)
@@ -357,7 +367,17 @@ class WatcherGateTests(unittest.TestCase):
         self.assertTrue(trigger.panel_visible(end_f))
         self.assertEqual(trigger.timer_state(end_f), END)
         with patch.object(old, 'update', wraps=old.update) as su:
+            # END обязан не дать Session.update отметить ложный старт; конец
+            # игры наступает после удержания END_HOLD_S подряд.
             res = w.update(end_f, 15.0)
+            self.assertEqual(w.stage, GAME)
+            self.assertFalse(old.aborted)
+            self.assertFalse(old.finished)
+            t = 15.0 + DT
+            limit = 15.0 + END_HOLD_DRIVE
+            while t < limit - 1e-9:
+                res = w.update(end_f, t)
+                t += DT
             su.assert_not_called()        # END обработан до Session.update
         self.assertFalse(old.aborted)
         self.assertTrue(old.finished)
@@ -496,6 +516,141 @@ class WatcherGateTests(unittest.TestCase):
         texts = [txt for _, txt in w.log]
         self.assertEqual(len([x for x in texts if 'СТАРТ' in x]), starts_before + 1)
         self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
+
+    # --- регрессии 2026-12-24: курсор на таймере и удержание END -----------
+    def test_cursor_end_blip_shorter_than_hold_does_not_end_game(self):
+        # 12-04-45 / 11-10-48: белый курсор поверх цифр «0:40» давал ложный
+        # END на 0.17–0.22 с. Блип короче END_HOLD_S не должен завершать игру.
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        self.assertTrue(old.mouse_locked)
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, _ = drive(w, frame(False, None), t, 0.20, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertIs(w.session, old)
+        self.assertFalse(old.finished)
+        self.assertFalse(old.aborted)
+        self.assertTrue(old.mouse_locked)
+        self.assertEqual(w.games, 0)
+        self.assertFalse(any('Спасайтесь!' in x for _, x in w.log))
+        self.assertFalse(any('ИГРА ЗАКОНЧИЛАСЬ' in x for _, x in w.log))
+        # Блип закончился (снова DIGITS) — сессия жива и продолжает работу.
+        with patch('darkcarnival.watcher.timer_state', return_value=DIGITS):
+            t, res = drive(w, frame(False, None), t, 0.3, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertIs(w.session, old)
+        self.assertFalse(res.finished)
+        self.assertEqual(res.stage, GAME)
+        self.assertTrue(old.mouse_locked)
+
+    def test_cursor_on_digits_features_never_end_session(self):
+        # Полный путь Watcher→trigger.timer_state на реальных фичах кадров с
+        # курсором из обоих реплеев (label, extent, dark, glyphs): не END.
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        old = w.session
+        cursor_feats = [(0.365, 62, 0.609, 5), (0.365, 65, 0.640, 5),
+                        (0.367, 68, 0.641, 5), (0.358, 75, 0.611, 5)]
+        with patch.object(trigger, 'timer_features') as tf:
+            for feat in cursor_feats:
+                tf.return_value = feat
+                self.assertNotEqual(trigger.timer_state(frame(True, 'timer_digits')), END, feat)
+                t, res = drive(w, frame(True, 'timer_digits'), t, 0.4, dt=DT)
+                self.assertEqual(w.stage, GAME, feat)
+                self.assertIs(w.session, old, feat)
+                self.assertFalse(old.finished, feat)
+                self.assertEqual(w.games, 0, feat)
+                self.assertEqual(res.stage, GAME, feat)
+        self.assertFalse(any('Спасайтесь!' in x for _, x in w.log))
+
+    def test_persistent_end_finishes_once_after_hold_and_returns_to_wait(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        old = w.session
+        self.assertEqual(w.stage, GAME)
+        # Меньше END_HOLD_S подряд — игра ещё не закончена.
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, _ = drive(w, frame(False, None), t, END_HOLD_S - DT, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertIs(w.session, old)
+        self.assertFalse(old.finished)
+        self.assertEqual(w.games, 0)
+        # Надпись держится дальше — ровно один конец игры и возврат в ожидание.
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, res = drive(w, frame(False, None), t, 2 * DT + 0.01, dt=DT)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(old.finished)
+        self.assertFalse(old.aborted)
+        self.assertFalse(old.mouse_locked)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(w.trigger.stage, IDLE)
+        self.assertIsNot(w.session, old)
+        self.assertEqual(w.session.phase, PH_IDLE)
+        self.assertFalse(w.session.mouse_locked)
+        self.assertFalse(w.finished)
+        self.assertEqual(res.stage, IDLE)
+        self.assertFalse(res.finished)
+        self.assertFalse(res.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
+        self.assertTrue(any('Спасайтесь!' in x for x in texts))
+        # Дальнейшие кадры END не завершают игру повторно и не стартуют её.
+        t, _ = drive(w, frame(True, 'timer_end'), t, 2.0, dt=DT)
+        self.assertEqual(w.games, 1)
+        self.assertEqual(w.stage, ARMED)
+        self.assertFalse(w.mouse_locked)
+        texts = [txt for _, txt in w.log]
+        self.assertEqual(len([x for x in texts if 'ИГРА ЗАКОНЧИЛАСЬ' in x]), 1)
+        self.assertEqual(len([x for x in texts if 'СТАРТ' in x]), 1)
+
+    def test_english_escape_end_fixture_finishes_after_hold(self):
+        # Английская надпись «Escape!» (фикстура timer_end_en) — тоже END и
+        # завершает игру после удержания END_HOLD_S.
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        old = w.session
+        end_f = frame(_img('panel_en.jpg'), 'timer_end_en')
+        self.assertEqual(trigger.timer_state(end_f), END)
+        t, _ = drive(w, end_f, t, END_HOLD_S - DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertFalse(old.finished)
+        t, res = drive(w, end_f, t, 2 * DT + 0.01)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertTrue(old.finished)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(res.stage, IDLE)
+        self.assertTrue(any('Спасайтесь!' in x for _, x in w.log))
+
+    def test_end_hold_resets_when_end_interrupted(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t, _ = start_real(w)
+        old = w.session
+        # END 0.20 с, затем кадр DIGITS — серия прервана, счёт с нуля.
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, _ = drive(w, frame(False, None), t, 0.20, dt=DT)
+        self.assertIsNotNone(w._end_since)
+        self.assertEqual(w.stage, GAME)
+        with patch('darkcarnival.watcher.timer_state', return_value=DIGITS):
+            t, _ = drive(w, frame(False, None), t, DT, dt=DT)
+        self.assertIsNone(w._end_since)
+        self.assertEqual(w.stage, GAME)
+        self.assertFalse(old.finished)
+        # Снова END, но уже меньше END_HOLD_S — не конец.
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, _ = drive(w, frame(False, None), t, 0.20, dt=DT)
+        self.assertEqual(w.stage, GAME)
+        self.assertFalse(old.finished)
+        self.assertEqual(w.games, 0)
+        # Ещё немного END подряд — теперь удержание набрано.
+        with patch('darkcarnival.watcher.timer_state', return_value=END):
+            t, res = drive(w, frame(False, None), t, 2 * DT + 0.01, dt=DT)
+        self.assertEqual(w.games, 1)
+        self.assertEqual(w.stage, IDLE)
+        self.assertTrue(old.finished)
 
 
 if __name__ == '__main__':

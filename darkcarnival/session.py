@@ -53,6 +53,7 @@ GAME_OVER_S = 1.5         # ящиков ≤ 2 столько — игра за�
 NO_REVEAL_S = 15.0        # старт по таймеру, но лута нет столько — ложный старт
 CAMERA_STILL_PX = 1.2     # сдвиг камеры между кадрами меньше — камера стоит
 CAMERA_STILL_S = 0.2
+LOOT_EVERY_S = 0.05       # как часто пересчитывать loot_metrics в IDLE/REVEAL (≈20 Гц)
 LOW_CONF = 0.6            # ниже — слот в схеме помечается «?»
 
 
@@ -132,6 +133,7 @@ class Session:
         self._timer_digits = 0
         self._watch_at = -1e9
         self._signal_at = -1e9
+        self._loot_at = -1e9
         self._selection_started = False
         self._history = deque()
         self._recover_after_pause = False
@@ -301,12 +303,22 @@ class Session:
         ph = self.phase
 
         if ph in (IDLE, REVEAL):
-            gold, red, blue = vision.loot_metrics(evid)
-            self.loot_seen = int(vision.loot_visible(gold, red, blue).sum())
+            # loot_metrics дорогой (HSV/CCL по 24 окнам): в IDLE и в REVEAL
+            # считаем его ~20 раз/с, а не каждый кадр. Исключение — кадр, на
+            # котором LootAccumulator берёт новый сэмпл показа (6 Гц): там
+            # loot_seen обязан быть свежим, чтобы отбор кадров не изменился.
+            # Переход REVEAL→DROP идёт по счётчику ящиков (свежий каждый кадр).
+            sample_due = (ph == REVEAL and self._settled and self._acc is not None
+                          and self._acc.sample_due(self.t))
+            if sample_due or self.t - self._loot_at >= LOOT_EVERY_S - 1e-9:
+                self._loot_at = self.t
+                gold, red, blue = vision.loot_metrics(evid)
+                self.loot_seen = int(vision.loot_visible(gold, red, blue).sum())
             self._camera_motion(frame)
         else:
             self.loot_seen = 0
             self._prev_gray = None
+            self._loot_at = -1e9
 
         if ph == IDLE:
             ok = self.loot_seen >= REVEAL_LOOT_MIN and self.crates <= CRATES_FEW
@@ -323,7 +335,7 @@ class Session:
             settled = self._timer('drop_ok', int((occ < EMPTY_OCC).sum()) <= 2)
             lost = self._timer('drop_lost', self.crates <= CRATES_FEW)
             if settled >= DROP_SETTLE_S:
-                self.decoder.reset()
+                self.decoder.reset(self.reveal)
                 self._set_phase(SHUFFLE, 'все 24 ящика на местах')
             elif lost >= DROP_ABORT_S:
                 self._set_phase(IDLE, 'ящики пропали')
@@ -335,6 +347,11 @@ class Session:
     # ------------------------------------------------------------------
     def _camera_motion(self, frame):
         """Камера стоит? Пока она едет к полю, слоты не на своих местах."""
+        if self._settled:
+            # Покой камеры уже подтверждён в этом показе: phaseCorrelate больше
+            # не нужен (кадры показа нужны все, а герои в кадре сбивают оценку).
+            self._still = True
+            return
         x0, y0, x1, y1 = self.grid.roi
         g = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
         k = 320.0 / max(1, x1 - x0)
@@ -386,7 +403,7 @@ class Session:
         self.reveal_slot_conf = list(slot_conf) if slot_conf is not None else [1.0] * N_SLOTS
         self.has_answer = False
         self.opened = set()
-        self.decoder.reset()
+        self.decoder.reset(labels)
         self._empty_ema[:] = 0.0
         nb = sum(1 for v in labels if v == BIG)
         nh = sum(1 for v in labels if v == HEART)

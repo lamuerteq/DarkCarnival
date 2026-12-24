@@ -7,8 +7,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from darkcarnival import config
-from darkcarnival.main import LiveRunner, TRACKED_PHASES, TRACKER_MIN_INTERVAL_S
+from darkcarnival import config, console
+from darkcarnival.main import (
+    LiveRunner, TRACKED_PHASES, TRACKER_MIN_INTERVAL_S,
+    _update_check_start, _update_notice,
+)
 from darkcarnival.session import (
     DROP, IDLE as PH_IDLE, OPENING, REVEAL, SETTLED, SHUFFLE,
 )
@@ -454,6 +457,52 @@ class LiveControlTests(unittest.TestCase):
         self.assertEqual(runner.tracker.resets, 0)
         self.assertIs(runner.tracker_state, runner.tracker.state)
         self.assertTrue(runner.tracker_state.points)
+
+
+class UpdateCheckLiveControlTests(unittest.TestCase):
+    def setUp(self):
+        p = patch('darkcarnival.main._UPDATE_HANDLE', None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_start_check_called_once_when_enabled_not_called_when_disabled(self):
+        class Handle:
+            def notice(self):
+                return None
+
+        handle = Handle()
+        with patch('darkcarnival.updater.start_check', return_value=handle) as sc:
+            cfg = config.default_config()
+            self.assertTrue(cfg['check_updates'])
+            self.assertIs(_update_check_start(cfg), handle)
+            self.assertIs(_update_check_start(cfg), handle)
+            sc.assert_called_once_with()
+        off = config.default_config()
+        off['check_updates'] = False
+        with patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.updater.start_check') as sc2:
+            self.assertIsNone(_update_check_start(off))
+            self.assertIsNone(_update_notice(off))
+        sc2.assert_not_called()
+
+    def test_start_check_is_fail_silent(self):
+        class Broken:
+            def notice(self):
+                raise ValueError('boom')
+
+        with patch('darkcarnival.main._UPDATE_HANDLE', Broken()):
+            self.assertIsNone(_update_notice())
+            self.assertIsNone(_update_notice(config.default_config()))
+        with patch('darkcarnival.updater.start_check', side_effect=OSError('net')):
+            self.assertIsNone(_update_check_start(config.default_config()))
+
+    def test_console_update_line_plain_text_and_empty(self):
+        line = console.update_line('Доступно обновление: v1.2.4 — https://example.test')
+        plain = console._ANSI.sub('', line)
+        self.assertIn('Доступно обновление: v1.2.4', plain)
+        self.assertIn('https://example.test', plain)
+        self.assertEqual(console.update_line(''), '')
+        self.assertEqual(console.update_line(None), '')
 
 
 if __name__ == '__main__':

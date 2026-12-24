@@ -160,8 +160,16 @@ def stage_line(stage: str, detail: str = '') -> str:
     return safe(f'  {col}{mark} {name}{RESET}{tail}')
 
 
+def update_line(notice: str) -> str:
+    """Жёлтая строка уведомления об обновлении (пустой текст -> '')."""
+    text = str(notice or '').strip()
+    if not text:
+        return ''
+    return safe(f'{GOLD}{text}{RESET}')
+
+
 if __name__ == '__main__':      # быстрый просмотр: python -m darkcarnival.console
-    print_banner('1.2.3', [f'Окно Dota 2: {GREEN}найдено 1920x1080{RESET}   ·   захват: mss   ·   калибровка: эталон 16:9'],
+    print_banner('1.2.4', [f'Окно Dota 2: {GREEN}найдено 1920x1080{RESET}   ·   захват: mss   ·   калибровка: эталон 16:9'],
                  [('1', 'Живой режим — схема 4×6'), ('2', 'Проверить на записи'), ('0', 'Выход')])
     for t, s in [(1.0, '→ запоминаю лут'), (2.0, 'мышь заблокирована; F8 — разблокировать'),
                  (5.5, 'волна 3: 10 пар'), (9.1, 'ГОТОВО — выбирай'), (9.2, 'мышь разблокирована: готово'),

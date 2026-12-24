@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 from darkcarnival import config
-from darkcarnival.session import Session, IDLE, REVEAL, SHUFFLE, SETTLED, OPENING
+from darkcarnival.session import Session, IDLE, REVEAL, DROP, SHUFFLE, SETTLED, OPENING
 from darkcarnival.trigger import DIGITS, TITLE
 from darkcarnival.vision import Grid, BIG, HEART
 
@@ -357,6 +357,22 @@ class LifecycleTests(unittest.TestCase):
         self.assertIs(field.call_args.args[1], occ)
         self.assertFalse(s._history)
         self.assertTrue(any('движение после паузы' in text for _, text in s.log))
+
+    def test_reveal_loot_classes_reach_decoder_and_survive_drop_reset(self):
+        s = self.make()
+        labels = [BIG] * 24
+        labels[9] = labels[16] = 'other'
+        s._new_game(labels, 0.9, [1.0] * 24)
+        self.assertEqual(s.decoder.classes, labels)
+        s.phase = DROP
+        s.t = 10.0
+        frame = np.zeros((810, 1440, 3), np.uint8)
+        with patch('darkcarnival.session.Evidence') as evidence_cls:
+            evidence_cls.return_value.occupancy.return_value = np.ones(24)
+            s.update(frame, 10.0)
+            s.update(frame, 10.35)
+        self.assertEqual(s.phase, SHUFFLE)
+        self.assertEqual(s.decoder.classes, labels)
 
     def test_update_field_in_settled_skips_decoder_only_after_expected_bursts(self):
         s = self.settled()

@@ -1,6 +1,7 @@
 """Фоновый старт без видео: кусочки кадров из записей вклеены в пустой кадр."""
 import os
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -177,6 +178,32 @@ class PixelTests(unittest.TestCase):
             self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_digits_en', size=size)), DIGITS, size)
             self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_title', size=size)), TITLE, size)
 
+    def test_timer_end_thresholds_reject_cursor_on_digits(self):
+        # Регрессия 2026-12-24 (12-04-45 EN и 11-10-48 RU): белый курсор мыши
+        # поверх цифр «0:40» добавляет лишнюю группу знаков (glyphs=5) и
+        # расширяет строку до 62–75 px — такой кадр НЕ «Спасайтесь!»/«Escape!».
+        f = frame(True, 'timer_digits')
+        real_end = [(0.3625, 92, 0.5019, 11), (0.3625, 53, 0.6395, 7),
+                    (0.3604, 53, 0.5952, 6), (0.3521, 92, 0.4362, 12),
+                    (0.369, 92, 0.498, 12), (0.365, 53, 0.641, 6)]
+        cursor = [(0.3625, 62, 0.612, 5), (0.365, 62, 0.609, 5),
+                  (0.365, 65, 0.640, 5), (0.367, 68, 0.641, 5),
+                  (0.358, 75, 0.611, 5), (0.358, 61, 0.611, 5)]
+        for feat in real_end:
+            with patch.object(trigger, 'timer_features', return_value=feat):
+                self.assertEqual(trigger.timer_state(f), END, feat)
+        for feat in cursor:
+            with patch.object(trigger, 'timer_features', return_value=feat):
+                self.assertNotEqual(trigger.timer_state(f), END, feat)
+        # Граница порога: 5 групп знаков — ещё не конец, 6 — уже конец.
+        with patch.object(trigger, 'timer_features', return_value=(0.36, 53, 0.64, 5)):
+            self.assertNotEqual(trigger.timer_state(f), END)
+        with patch.object(trigger, 'timer_features', return_value=(0.36, 53, 0.64, 6)):
+            self.assertEqual(trigger.timer_state(f), END)
+        # Настоящие фикстуры по-прежнему END.
+        self.assertEqual(trigger.timer_state(frame(True, 'timer_end')), END)
+        self.assertEqual(trigger.timer_state(frame('panel_en.jpg', 'timer_end_en')), END)
+
 
 def run(seq, dt=0.05, g=None, start=0.0):
     """seq: [(секунд, кадр)] → список (t, событие)."""
@@ -228,6 +255,32 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(g.stage, trigger.GAME)
         t_start = [t for t, e in ev if e == 'start'][0]
         self.assertLess(t_start - 0.72, 0.45)
+
+    def test_title_short_window_at_30fps_starts_at_any_poll_phase(self):
+        # Регрессия 2026-12-24 11-10-48 (30 к/с): TITLE держится 4–6 кадров
+        # (0.13–0.20 с). Два опроса таймера обязаны попасть в такое окно при
+        # любом его сдвиге относительно сетки опроса.
+        digits = frame(True, 'timer_digits')
+        title = frame(True, 'timer_title')
+        for title_frames in (4, 5, 6):
+            for phase in (0, 1, 2, 3):
+                g = GameTrigger()
+                t = 0.0
+                events = []
+                seq = [digits] * (90 + phase) + [title] * title_frames + [digits] * 60
+                for f in seq:
+                    ev = g.update(f, t) if g.due(t) else None
+                    if ev:
+                        events.append((t, ev))
+                    t += 1.0 / 30.0
+                self.assertEqual([e for _, e in events], ['armed', 'start'],
+                                 (title_frames, phase))
+                self.assertEqual(g.stage, trigger.GAME)
+                title_t0 = (90 + phase) / 30.0
+                start_t = events[1][0]
+                self.assertGreaterEqual(start_t, title_t0 - 1e-9)
+                self.assertLessEqual(start_t,
+                                     title_t0 + (title_frames - 1) / 30.0 + 1e-9)
 
     def test_title_already_visible_on_arm_starts(self):
         # панель распозналась, когда TITLE уже горит (игра началась без отсчёта)

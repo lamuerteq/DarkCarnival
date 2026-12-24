@@ -9,13 +9,14 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from darkcarnival import config
+from darkcarnival import config, main as main_mod, updater
 from darkcarnival.main import (
     LiveRunner, _can_start_runner, _capture_dead, _cycle_display_mode,
     _display_mode, _display_mode_label, _dota_window, _drop_runner, _f8_edge,
     _grid_focused, _grid_visible, _log_printer, _missing_wait_text,
     _overlay_visible, _presence_only, _presence_text, _replace_capture,
     _runner_dead, _startup_wait_line, _switch_flush, _update_active,
+    _update_check_start, _update_notice, _updates_enabled,
     _wait_for_dota_window, _window_focus, _window_status, banner, menu, run_live,
 )
 from darkcarnival.trigger import ARMED, GAME, IDLE
@@ -594,6 +595,9 @@ class LiveWindowGateTests(unittest.TestCase):
                 patch('darkcarnival.main.capture.backend_name', return_value='test'), \
                 patch('darkcarnival.main._key_down', return_value=False), \
                 patch('darkcarnival.main.time.monotonic', side_effect=fake_monotonic), \
+                patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.updater.start_check',
+                      return_value=SimpleNamespace(notice=lambda: None)), \
                 redirect_stdout(io.StringIO()) as out:
             run_live(cfg)
 
@@ -982,6 +986,9 @@ class LiveOverlayModeTests(unittest.TestCase):
             patch('darkcarnival.main.capture.window_active', return_value=True),
             patch('darkcarnival.main.capture.backend_name', return_value='test'),
             patch('darkcarnival.main._key_down', side_effect=fake_key),
+            patch('darkcarnival.main._UPDATE_HANDLE', None),
+            patch('darkcarnival.updater.start_check',
+                  return_value=SimpleNamespace(notice=lambda: None)),
         ]
         if os_name is not None:
             patches.append(patch('darkcarnival.main.os.name', os_name))
@@ -1111,6 +1118,9 @@ class LiveOverlayModeTests(unittest.TestCase):
                 patch('darkcarnival.main.capture.backend_name', return_value='test'), \
                 patch('darkcarnival.main._key_down', side_effect=fake_key), \
                 patch('darkcarnival.main.time.monotonic', side_effect=fake_monotonic), \
+                patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.updater.start_check',
+                      return_value=SimpleNamespace(notice=lambda: None)), \
                 redirect_stdout(io.StringIO()) as out:
             run_live(cfg)
         text = out.getvalue()
@@ -1119,6 +1129,284 @@ class LiveOverlayModeTests(unittest.TestCase):
         self.assertEqual(text.count('Dota 2 запущена (окно ещё не на экране) — жду…'), 1)
         self.assertEqual(text.count('окно Dota 2 не найдено — жду игру…'), 1)
         self.assertNotIn('Окно Dota 2 не найдено', text)
+
+
+class _FakeUpdateHandle:
+    def __init__(self, notice=None, error=None):
+        self._notice = notice
+        self._error = error
+        self.calls = 0
+
+    def notice(self):
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        return self._notice
+
+    @property
+    def done(self):
+        return True
+
+
+class _SequenceUpdateHandle:
+    """notice() отдаёт значения по очереди (последнее — навсегда)."""
+
+    def __init__(self, notices):
+        self._notices = list(notices)
+        self.calls = 0
+
+    def notice(self):
+        i = self.calls
+        self.calls += 1
+        if i < len(self._notices):
+            return self._notices[i]
+        return self._notices[-1] if self._notices else None
+
+    @property
+    def done(self):
+        return self.calls >= len(self._notices)
+
+
+class UpdateCheckStartupTests(unittest.TestCase):
+    NOTICE = ('Доступно обновление: v9.9.9 (у вас v1.2.4) — '
+              'https://example.test/releases/v9.9.9')
+
+    def setUp(self):
+        self._hp = patch('darkcarnival.main._UPDATE_HANDLE', None)
+        self._hp.start()
+        self.addCleanup(self._hp.stop)
+
+    # ---- helpers -----------------------------------------------------------
+    def test_start_check_once_when_enabled_and_idempotent(self):
+        handle = _FakeUpdateHandle()
+        cfg = config.default_config()
+        self.assertTrue(cfg['check_updates'])
+        with patch('darkcarnival.updater.start_check', return_value=handle) as sc:
+            h1 = _update_check_start(cfg)
+            h2 = _update_check_start(cfg)
+            h3 = _update_check_start(None)
+        self.assertIs(h1, handle)
+        self.assertIs(h2, handle)
+        self.assertIs(h3, handle)
+        sc.assert_called_once_with()
+
+    def test_start_check_skipped_when_disabled(self):
+        cfg = config.default_config()
+        cfg['check_updates'] = False
+        with patch('darkcarnival.updater.start_check') as sc:
+            self.assertFalse(_updates_enabled(cfg))
+            self.assertIsNone(_update_check_start(cfg))
+            self.assertIsNone(_update_notice(cfg))
+        sc.assert_not_called()
+        # если handle уже был — при выключенной проверке уведомление не показываем
+        handle = _FakeUpdateHandle(notice=self.NOTICE)
+        with patch('darkcarnival.main._UPDATE_HANDLE', handle):
+            self.assertIsNone(_update_notice(cfg))
+            self.assertIsNone(_update_check_start(cfg))
+            self.assertEqual(_update_notice(config.default_config()), self.NOTICE)
+
+    def test_env_override_disables_update_check(self):
+        cfg = config.default_config()
+        with patch.dict('os.environ', {'DC_NO_UPDATE_CHECK': '1'}), \
+                patch('darkcarnival.updater.start_check') as sc:
+            self.assertFalse(_updates_enabled(cfg))
+            self.assertIsNone(_update_check_start(cfg))
+        sc.assert_not_called()
+        with patch.dict('os.environ', {'DC_UPDATE_CHECK': '0'}), \
+                patch('darkcarnival.updater.start_check') as sc:
+            self.assertIsNone(_update_check_start(cfg))
+        sc.assert_not_called()
+
+    def test_start_check_error_does_not_crash(self):
+        with patch('darkcarnival.updater.start_check',
+                   side_effect=RuntimeError('boom')) as sc:
+            self.assertIsNone(_update_check_start(config.default_config()))
+            self.assertIsNone(_update_notice())
+        self.assertEqual(sc.call_count, 1)
+
+    def test_notice_never_raises_on_broken_handle(self):
+        with patch('darkcarnival.main._UPDATE_HANDLE',
+                   _FakeUpdateHandle(error=RuntimeError('broken'))):
+            self.assertIsNone(_update_notice())
+        with patch('darkcarnival.main._UPDATE_HANDLE', object()):
+            self.assertIsNone(_update_notice())
+        with patch('darkcarnival.main._UPDATE_HANDLE', _FakeUpdateHandle(notice=123)):
+            self.assertIsNone(_update_notice())
+
+    # ---- banner ------------------------------------------------------------
+    def _banner_lines(self, cfg):
+        seen = {}
+
+        def fake_print(version, lines, options):
+            seen['lines'] = list(lines)
+            seen['options'] = list(options)
+
+        with patch('darkcarnival.main._dota_window', return_value=(None, None)), \
+                patch('darkcarnival.main.capture.game_presence', return_value='none'), \
+                patch('darkcarnival.main.capture.backend_name', return_value='mss'), \
+                patch('darkcarnival.main.console.print_banner', side_effect=fake_print):
+            banner(cfg)
+        return '\n'.join(seen['lines'])
+
+    def test_banner_shows_update_line_from_fake_handle_notice(self):
+        info = updater.UpdateInfo(
+            current='1.2.4', latest='v1.2.4',
+            url='https://example.test/release/v1.2.4', available=True,
+        )
+        notice = updater.format_update_notice(info)
+        self.assertIsNotNone(notice)
+        handle = _FakeUpdateHandle(notice=notice)
+        with patch('darkcarnival.main._UPDATE_HANDLE', handle):
+            text = self._banner_lines(config.default_config())
+        self.assertIn(notice, text)
+        self.assertIn('v1.2.4', text)          # latest
+        self.assertIn('v1.2.4', text)          # current
+        self.assertIn('https://example.test/release/v1.2.4', text)   # url
+
+    def test_banner_hides_update_line_when_disabled_or_handle_errors(self):
+        cfg = config.default_config()
+        good = _FakeUpdateHandle(notice=self.NOTICE)
+        with patch('darkcarnival.main._UPDATE_HANDLE', good):
+            text = self._banner_lines(cfg)
+        self.assertIn(self.NOTICE, text)
+
+        off = dict(cfg)
+        off['check_updates'] = False
+        with patch('darkcarnival.main._UPDATE_HANDLE', good):
+            text = self._banner_lines(off)
+        self.assertNotIn(self.NOTICE, text)
+
+        with patch('darkcarnival.main._UPDATE_HANDLE',
+                   _FakeUpdateHandle(error=RuntimeError('broken'))):
+            text = self._banner_lines(cfg)
+        self.assertNotIn('Доступно обновление', text)
+        # остальные строки шапки на месте
+        self.assertIn('Отображение:', text)
+
+    # ---- main --------------------------------------------------------------
+    def test_main_starts_check_after_cfg_load_before_menu_or_live(self):
+        cfg = config.default_config()
+        events = []
+
+        def fake_start():
+            events.append('start')
+            return _FakeUpdateHandle()
+
+        with patch('darkcarnival.main.cfgmod.load',
+                   side_effect=lambda base: (events.append('cfg'), cfg)[1]), \
+                patch('darkcarnival.updater.start_check', side_effect=fake_start) as sc, \
+                patch('darkcarnival.main.menu',
+                      side_effect=lambda: events.append('menu')), \
+                patch('darkcarnival.ui.enable_dpi_awareness'):
+            rc = main_mod.main([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ['cfg', 'start', 'menu'])
+        sc.assert_called_once_with()
+
+        events.clear()
+        with patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.main.cfgmod.load',
+                      side_effect=lambda base: (events.append('cfg'), cfg)[1]), \
+                patch('darkcarnival.updater.start_check', side_effect=fake_start) as sc2, \
+                patch('darkcarnival.main.run_live',
+                      side_effect=lambda c: events.append(('live', c))), \
+                patch('darkcarnival.ui.enable_dpi_awareness'):
+            rc = main_mod.main(['live'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(events[:2], ['cfg', 'start'])
+        self.assertEqual(events[2], ('live', cfg))
+        sc2.assert_called_once_with()
+
+        # выключено в конфиге — start_check не зовём
+        off = dict(cfg)
+        off['check_updates'] = False
+        with patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.main.cfgmod.load', return_value=off), \
+                patch('darkcarnival.updater.start_check') as sc3, \
+                patch('darkcarnival.main.menu') as menu_mock, \
+                patch('darkcarnival.ui.enable_dpi_awareness'):
+            rc = main_mod.main([])
+        self.assertEqual(rc, 0)
+        sc3.assert_not_called()
+        menu_mock.assert_called_once_with()
+
+    # ---- run_live ----------------------------------------------------------
+    def _run_live_with_updates(self, cfg, start_check=None):
+        _FakeRunner.instances = []
+        _FakeGridWindow.instances = []
+        root = _FakeRoot()
+        keys = {'esc': False}
+        root.before_tick = lambda n: keys.__setitem__('esc', n >= 2)
+
+        def fake_key(vk):
+            return bool(keys['esc']) if vk == 0x1b else False
+
+        region = (10, 20, 1440, 810)
+        patches = [
+            patch('tkinter.Tk', return_value=root),
+            patch('darkcarnival.ui.GridWindow', _FakeGridWindow),
+            patch('darkcarnival.main.LiveRunner', _FakeRunner),
+            patch('darkcarnival.main._dota_window', return_value=(0x100, region)),
+            patch('darkcarnival.main.capture.window_active', return_value=True),
+            patch('darkcarnival.main.capture.backend_name', return_value='test'),
+            patch('darkcarnival.main._key_down', side_effect=fake_key),
+        ]
+        if start_check is not None:
+            patches.append(patch('darkcarnival.updater.start_check',
+                                 side_effect=start_check))
+        for p in patches:
+            p.start()
+        try:
+            with redirect_stdout(io.StringIO()) as out:
+                run_live(cfg)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        return out.getvalue()
+
+    def _live_cfg(self):
+        cfg = config.default_config()
+        cfg['display_mode'] = 'window'
+        cfg['grid_x'] = 0
+        cfg['grid_y'] = 0
+        return cfg
+
+    def test_run_live_starts_check_and_prints_ready_notice_once(self):
+        handle = _FakeUpdateHandle(notice=self.NOTICE)
+        with patch('darkcarnival.updater.start_check',
+                   return_value=handle) as sc:
+            text = self._run_live_with_updates(self._live_cfg())
+        sc.assert_called_once_with()
+        self.assertEqual(text.count(self.NOTICE), 1)
+        self.assertGreaterEqual(handle.calls, 1)
+
+    def test_run_live_prints_notice_when_it_becomes_ready_during_ticks(self):
+        # первые два вызова (до ожидания окна и после) — None, затем готово
+        handle = _SequenceUpdateHandle([None, None, self.NOTICE])
+        with patch('darkcarnival.updater.start_check', return_value=handle) as sc:
+            text = self._run_live_with_updates(self._live_cfg())
+        sc.assert_called_once_with()
+        self.assertEqual(text.count(self.NOTICE), 1)
+        self.assertGreaterEqual(handle.calls, 3)
+
+    def test_run_live_disabled_config_skips_start_and_hides_notice(self):
+        cfg = self._live_cfg()
+        cfg['check_updates'] = False
+        with patch('darkcarnival.main._UPDATE_HANDLE',
+                   _FakeUpdateHandle(notice=self.NOTICE)), \
+                patch('darkcarnival.updater.start_check') as sc:
+            text = self._run_live_with_updates(cfg)
+        sc.assert_not_called()
+        self.assertNotIn(self.NOTICE, text)
+
+    def test_run_live_reuses_already_started_check(self):
+        cfg = self._live_cfg()
+        handle = _FakeUpdateHandle(notice=self.NOTICE)
+        with patch('darkcarnival.updater.start_check', return_value=handle) as sc:
+            self.assertIs(_update_check_start(cfg), handle)
+            text = self._run_live_with_updates(cfg)
+        sc.assert_called_once_with()
+        self.assertEqual(text.count(self.NOTICE), 1)
 
 
 if __name__ == '__main__':

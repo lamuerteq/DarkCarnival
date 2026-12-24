@@ -7,7 +7,7 @@ import os
 from . import vision
 
 APP_NAME = 'DarkCarnival'
-# Прежнее имя папки настроек (до переименования в v1.2.3): нужно только для
+# Прежнее имя папки настроек (до переименования в v1.2.4): нужно только для
 # однократной миграции старого пользовательского config.json.
 OLD_APP_NAME = 'DarkCarnaval'
 CONFIG_NAME = 'config.json'
@@ -33,6 +33,7 @@ def default_config():
         'loot_counts': {'big': 12, 'heart': 1},
         'grid_x': None,             # положение окна-схемы (запоминается)
         'grid_y': None,
+        'check_updates': True,      # проверять обновления на GitHub при запуске
     }
 
 
@@ -93,7 +94,7 @@ def data_dir():
 
 
 def old_data_dir():
-    """Прежняя папка пользовательских данных (до переименования в v1.2.3)."""
+    """Прежняя папка пользовательских данных (до переименования в v1.2.4)."""
     return _user_data_dir(OLD_APP_NAME)
 
 

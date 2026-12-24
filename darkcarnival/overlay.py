@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import time
 import tkinter as tk
@@ -46,6 +47,13 @@ ICON_OF_KIND = {
     'heart': 'heart', 'big': 'bag', 'crate': 'crate', 'opened': 'opened',
 }
 LOW_CONF = 0.6
+CONF_HIGH = 0.80          # >= 0.80 — зелёная уверенность
+CONF_GREEN = '#5fe3a1'
+CONF_GOLD = '#f5c542'
+CONF_RED = '#ff4d6d'
+CONF_TRACK = '#2a1b40'    # фон полоски уверенности под ящиком
+CONF_BAR_H = 4.0          # толщина полоски уверенности, px
+CONF_BAR_GAP = 3.0        # отступ полоски вниз от рамки ящика, px
 DEFAULT_SIDE = 30.0
 MIN_HALF = 12.0
 HALF_SCALE = 0.85
@@ -185,6 +193,47 @@ def _show_no_activate(hwnd):
 
 
 # --- чистые помощники (тестируются без Tk) -----------------------------------
+def _clamp_conf(conf):
+    """Уверенность как float 0..1; None для отсутствующего/битого значения."""
+    if conf is None:
+        return None
+    try:
+        v = float(conf)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    return min(1.0, max(0.0, v))
+
+
+def conf_color(conf):
+    """Цвет индикатора уверенности: зелёный >= 0.80, золотой >= 0.60, иначе красный."""
+    c = _clamp_conf(conf)
+    if c is None:
+        return MUTED
+    if c >= CONF_HIGH:
+        return CONF_GREEN
+    if c >= LOW_CONF:
+        return CONF_GOLD
+    return CONF_RED
+
+
+def conf_text(conf):
+    """Уверенность в процентах: 0.94 -> '94%'; для некорректного значения '?'."""
+    c = _clamp_conf(conf)
+    if c is None:
+        return '?'
+    return f'{int(round(c * 100))}%'
+
+
+def conf_key(conf):
+    """Ключ кэша для уверенности: реагирует на смену процента или цвета."""
+    c = _clamp_conf(conf)
+    if c is None:
+        return None
+    return (round(c, 2), conf_color(c))
+
+
 def _view(res):
     """Повторяет ui.view(res): (labels, picks, mode)."""
     if getattr(res, 'phase', None) == REVEAL:
@@ -205,11 +254,13 @@ def marker_specs(res, tracker_state):
     """Спеки маркеров для видимых ящиков (чистая функция, без Tk).
 
     Каждый элемент — dict: slot, x, y, half, color, width, text, pick,
-    low_conf, opened, kind, icon. Содержимое (heart/big) показывается по
+    low_conf, opened, kind, icon, conf. Содержимое (heart/big) показывается по
     res.labels уже во время shuffle (даже при has_answer=False), а также в
-    settled/opening; в reveal используется res.preview; в idle с ответом —
-    res.labels. Слоты, которых нет в tracker_state.points, опускаются; при
-    пустом res/трекере/points/count<1 возвращается [].
+    settled/opening; в reveal используется res.preview (уверенность там не
+    применяется, conf=1.0); в idle с ответом — res.labels. conf — уверенность
+    0..1 (default 1.0), имеет смысл только у heart/big не в reveal/opened.
+    Слоты, которых нет в tracker_state.points, опускаются; при пустом
+    res/трекере/points/count<1 возвращается [].
     """
     if res is None or tracker_state is None:
         return []
@@ -301,18 +352,19 @@ def marker_specs(res, tracker_state):
             color, width, text, kind = BIG_COLOR, 3, '500', 'big'
 
         low_conf = False
+        conf_val = 1.0
         if (mode in ('live', 'answer') and not is_opened
                 and lab in (HEART, BIG) and 0 <= k < len(conf)):
-            try:
-                low_conf = float(conf[k]) < LOW_CONF
-            except (TypeError, ValueError):
-                low_conf = False
+            c = _clamp_conf(conf[k])
+            if c is not None:
+                conf_val = c
+                low_conf = c < LOW_CONF
 
         specs.append({
             'slot': k, 'x': x, 'y': y, 'half': half,
             'color': color, 'width': width, 'text': text,
             'pick': pick, 'low_conf': low_conf, 'opened': is_opened,
-            'kind': kind, 'icon': ICON_OF_KIND[kind],
+            'kind': kind, 'icon': ICON_OF_KIND[kind], 'conf': conf_val,
         })
     return specs
 
@@ -346,6 +398,11 @@ def draw_markers(cv, specs):
         icon = str(icon)
         pick = s.get('pick')
         x0, y0, x1, y1 = x - half, y - half, x + half, y + half
+        # уверенность показываем только у меток содержимого (♥ / 500),
+        # не у обычных контуров и не у открытых ящиков
+        conf_val = None
+        if icon in ('heart', 'bag') and s.get('conf') is not None:
+            conf_val = _clamp_conf(s.get('conf'))
 
         # внешнее свечение выбранного ящика
         if pick is not None:
@@ -359,6 +416,21 @@ def draw_markers(cv, specs):
             fill='', outline=color, width=width, tags=('box', kind),
         )
         drawn += 1
+
+        # тонкая полоска силы уверенности под рамкой ящика
+        if conf_val is not None:
+            by0 = y1 + CONF_BAR_GAP
+            by1 = by0 + CONF_BAR_H
+            cv.create_rectangle(
+                x0, by0, x1, by1,
+                fill=CONF_TRACK, outline='', tags=('conf-track', kind),
+            )
+            fill_x = x0 + (x1 - x0) * conf_val
+            if fill_x > x0:
+                cv.create_rectangle(
+                    x0, by0, fill_x, by1,
+                    fill=conf_color(conf_val), outline='', tags=('conf-bar', kind),
+                )
 
         # содержимое: тёмная плашка с ярким «♥» или «500» над ящиком
         if icon == 'opened' or kind == 'opened':
@@ -380,6 +452,8 @@ def draw_markers(cv, specs):
         elif icon in ('heart', 'bag'):
             default_text = '♥' if icon == 'heart' else '500'
             label = str(s.get('text') or '') or default_text
+            if conf_val is not None:
+                label = f'{label} {conf_text(conf_val)}'
             fs = max(BOTTOM_CONTENT_FONT, min(
                 TOP_CONTENT_FONT, int(round(half * 0.45)),
             ))
@@ -630,7 +704,7 @@ class OverlayWindow:
             (s['slot'], round(float(s['x'])), round(float(s['y'])),
              round(float(s['half']), 1), s['color'], s['width'], s['text'],
              s['pick'], bool(s['low_conf']), bool(s['opened']), s['kind'],
-             s['icon'])
+             s['icon'], conf_key(s.get('conf')))
             for s in specs
         ))
         if prev == key:

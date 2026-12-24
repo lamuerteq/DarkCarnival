@@ -60,6 +60,7 @@ def safe(text: str) -> str:
 
 
 def visible_len(text: str) -> int:
+    """Длина строки без ANSI-кодов цвета."""
     return len(_ANSI.sub('', text))
 
 
@@ -68,6 +69,7 @@ def _print(text: str = ''):
 
 
 def clear_screen():
+    """Очистить экран консоли (cls в Windows, clear в POSIX)."""
     os.system('cls' if os.name == 'nt' else 'clear')
 
 

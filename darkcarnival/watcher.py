@@ -26,19 +26,19 @@ from __future__ import annotations
 from .config import _after_game_mode
 from .session import Session, IDLE as PH_IDLE
 from .trigger import (GameTrigger, IDLE, ARMED, GAME, STAGE_RU, timer_state,
-                      panel_visible, END, RETRY_COOLDOWN_S)
+                      panel_visible, END)
+from .constants import (END_HOLD_S, GAME_PANEL_EVERY_S, GAME_PANEL_GONE_S,
+                        GAME_TIMER_EVERY_S, RETRY_COOLDOWN_S, WANTS_FPS_ARMED_MAX,
+                        WANTS_FPS_IDLE, WATCHER_END_EPS)
 
-GAME_TIMER_EVERY_S = 0.2
-GAME_PANEL_EVERY_S = 1.0
-GAME_PANEL_GONE_S = 10.0     # до показа лута панель пропала столько — отмена
-# «Спасайтесь!» / «Escape!» должен продержаться на табличке столько секунд
-# подряд, чтобы завершить игру: одиночный кадр/блип (курсор, артефакт) не
-# должен обрывать сессию. Реальная надпись висит до конца мини-игры.
-END_HOLD_S = 0.30
-_END_EPS = 1e-6
+# Тайминги и удержание «Спасайтесь!» — из constants.py (GAME_TIMER_EVERY_S,
+# GAME_PANEL_EVERY_S, GAME_PANEL_GONE_S, END_HOLD_S, RETRY_COOLDOWN_S).
+_END_EPS = WATCHER_END_EPS
 
 
 class Watcher:
+    """Фоновый наблюдатель: триггер панели/таймера ведёт сессию IDLE → ARMED → GAME."""
+
     def __init__(self, grid, cfg=None, simulate=True, background=True):
         self.grid = grid
         self.cfg = cfg or {}
@@ -73,15 +73,16 @@ class Watcher:
     def wants_fps(self, game_fps=60):
         """Сколько кадров/с нужно сейчас (живой режим снижает частоту захвата)."""
         if self.stage == IDLE:
-            return 4
+            return WANTS_FPS_IDLE
         if self.stage == ARMED:
             # До 60 к/с: короткий TITLE (2 кадра при 60 к/с = 33 мс) должен
             # попасть в захват; выше 60 в ARMED смысла нет (дорогой захват).
-            return min(int(game_fps), 60)
+            return min(int(game_fps), WANTS_FPS_ARMED_MAX)
         return game_fps
 
     # ------------------------------------------------------------------
     def update(self, frame, t):
+        """Подать кадр в момент t; вернуть свежий/кэшированный Result наблюдения."""
         self.t = float(t)
         if self.finished:
             return self._result()
@@ -214,12 +215,15 @@ class Watcher:
     # Совместимость: живой режим и тесты обращаются к этим полям
     @property
     def paused(self):
+        """True, если текущая сессия на паузе."""
         return self.session.paused
 
     @property
     def mouse_locked(self):
+        """True, если текущая сессия удерживает блокировку мыши."""
         return self.session.mouse_locked
 
     def result(self):
+        """Снимок Result текущей сессии с учётом завершения/смены игры."""
         self._after_session()
         return self._result()

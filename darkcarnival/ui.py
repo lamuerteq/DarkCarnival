@@ -16,29 +16,32 @@ import tkinter.font as tkfont
 
 from .session import REVEAL, DROP, SHUFFLE, SETTLED, OPENING
 from .vision import N_SLOTS, COLS, BIG, HEART
+from .constants import (
+    COLOR_BG, COLOR_DIM, COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PANEL,
+    COLOR_PURPLE, COLOR_RED, CONF_HIGH, LOW_CONF,
+)
 
-# --- палитра Dark Carnival -------------------------------------------------
-BG = '#140b1f'        # фон окна: почти чёрный фиолетовый
+# --- палитра Dark Carnival (общие цвета — из constants.py) -----------------
+BG = COLOR_BG         # фон окна: почти чёрный фиолетовый
 BG2 = '#231433'       # ячейки / панели
 FG = '#f3e9ff'
-MUTED = '#9a86b8'
-GOLD = '#f5c542'
-RED = '#ff4d6d'
-GREEN = '#5fe3a1'
+MUTED = COLOR_MUTED
+GOLD = COLOR_GOLD
+RED = COLOR_RED
+GREEN = COLOR_GREEN
 BLUE = '#9db4ff'
-PURPLE = '#8f5cff'
+PURPLE = COLOR_PURPLE
 
-_PANEL = '#1c1029'
+_PANEL = COLOR_PANEL
 _EDGE = '#3a2452'
-_DIM = '#5d4a78'
+_DIM = COLOR_DIM
 _CELL_OPEN = '#170d22'
 _HEART_DARK = '#b3123a'
 _BAG = '#e9b949'
 _BAG_DARK = '#8a5a12'
 _BAG_TIE = '#6b3f0c'
 
-LOW_CONF = 0.6
-CONF_HIGH = 0.80
+# LOW_CONF, CONF_HIGH — из constants.py.
 ROWS = N_SLOTS // COLS
 _CONF_TRACK = '#4a3862'   # фон полоски уверенности внутри ячейки
 
@@ -284,6 +287,7 @@ for _i in range(40):
 
 
 def draw_heart(c, cx, cy, size, fill=RED, outline=_HEART_DARK, shine=True):
+    """Нарисовать сердце на Canvas в точке (cx, cy) размером size."""
     s = size / 34.0
     pts = []
     for x, y in _HEART_PTS:
@@ -294,6 +298,7 @@ def draw_heart(c, cx, cy, size, fill=RED, outline=_HEART_DARK, shine=True):
 
 
 def draw_bag(c, cx, cy, size, fill=_BAG, dark=_BAG_DARK, tie=_BAG_TIE, text='500', font=None, shine=True):
+    """Нарисовать мешок 500 на Canvas в точке (cx, cy) размером size."""
     s = size / 34.0
     body = [cx - 6 * s, cy - 8 * s, cx - 15 * s, cy + 1 * s, cx - 16 * s, cy + 12 * s,
             cx - 10 * s, cy + 17 * s, cx + 10 * s, cy + 17 * s, cx + 16 * s, cy + 12 * s,
@@ -418,6 +423,7 @@ class GridWindow:
             self.destroy()
 
     def size(self):
+        """Запрошенные размеры окна схемы (ширина, высота) в пикселях."""
         self.win.update_idletasks()
         return self.win.winfo_reqwidth(), self.win.winfo_reqheight()
 
@@ -428,6 +434,7 @@ class GridWindow:
         return int(m.group(1).replace('+-', '-').lstrip('+')), int(m.group(2).replace('+-', '-').lstrip('+'))
 
     def place(self, x, y):
+        """Переместить окно схемы в (x, y) с привязкой к виртуальному экрану."""
         vx, vy, vw, vh = _virtual_screen(self.win)
         w, h = self.size()
         x = min(max(int(x), vx), vx + vw - min(w, 80))
@@ -436,6 +443,7 @@ class GridWindow:
         self._known_pos = (x, y)
 
     def show(self):
+        """Показать окно схемы поверх остальных окон."""
         try:
             self.win.deiconify()
             self.win.attributes('-topmost', True)
@@ -446,12 +454,14 @@ class GridWindow:
             pass
 
     def hide(self):
+        """Скрыть окно схемы."""
         try:
             self.win.withdraw()
         except tk.TclError:
             pass
 
     def destroy(self):
+        """Уничтожить окно схемы (ошибки Tk игнорируются)."""
         try:
             self.win.destroy()
         except Exception:
@@ -567,6 +577,7 @@ class GridWindow:
                     c.create_oval(x - r, 20 - r, x + r, 20 + r, fill='', outline=_DIM, width=1)
 
     def render(self, res, paused=False, extra=''):
+        """Обновить схему по Result (перерисовка только при смене ключа)."""
         self._keep_on_top()
         labels, picks, mode = view(res)
         paused = bool(paused or (res is not None and getattr(res, 'paused', False)))

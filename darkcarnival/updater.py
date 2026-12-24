@@ -281,11 +281,13 @@ class UpdateCheckHandle:
 
     @property
     def info(self) -> UpdateInfo | None:
+        """Результат проверки или None, пока она не завершена."""
         with self._lock:
             return self._info
 
     @property
     def done(self) -> bool:
+        """True, когда фоновая проверка завершилась (успешно или с ошибкой)."""
         return self._done.is_set()
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -293,6 +295,7 @@ class UpdateCheckHandle:
         return self._done.wait(timeout)
 
     def notice(self) -> str | None:
+        """Готовая строка уведомления или None, если обновления нет/ошибка."""
         info = self.info
         if info is None:
             return None

@@ -75,10 +75,12 @@ class MouseLock:
 
     @property
     def locked(self):
+        """True, если мышь сейчас заблокирована."""
         return self._locked
 
     @property
     def last_reason(self):
+        """Причина последней блокировки/разблокировки (для диагностики)."""
         return self._reason
 
     def _log(self, text):
@@ -140,6 +142,7 @@ class MouseLock:
             raise
 
     def lock(self):
+        """Заблокировать мышь и курсор (F8/защита проверяются до захвата)."""
         self._flush_notice()
 
         def apply():
@@ -163,11 +166,13 @@ class MouseLock:
         return result
 
     def unlock(self, reason=""):
+        """Освободить мышь и курсор; reason — причина для журнала."""
         result = self._invoke(lambda: self._release(reason or "unlock"))
         self._flush_notice()
         return result
 
     def heartbeat(self):
+        """Отметить живость трекера; просроченный heartbeat не оживляет блокировку."""
         def apply():
             # Check BEFORE refreshing: a late heartbeat cannot revive a lock.
             self._tick()
@@ -191,6 +196,7 @@ class MouseLock:
             self._fail(exc)
 
     def close(self):
+        """Снять блокировку и остановить бэкенд (идемпотентно)."""
         if self._closed:
             return
         try:

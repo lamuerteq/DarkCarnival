@@ -21,27 +21,20 @@ import itertools
 import numpy as np
 
 from .vision import N_SLOTS, COLS, HEART, Grid, Evidence
+from .constants import (
+    BURST_LID_HALF_FACTOR, DELTA_MAX, DELTA_TOL, DT_EMA, DT_EMA_NEW, DT_MAX,
+    EMPTY_OCC, END_EMPTY, LONELY_NORM, LONELY_TAINT_CONF, LOW_LEVELS,
+    MARGIN_NORM, MAX_BURST_S, MIN_BURST_S, MIN_FPS, MIN_PAIRS, PAIRING_EPS,
+    PAIR_CONF_BASE, PAIR_CONF_SCALE, PAIR_CONF_SPAN, S_FINE, S_LEVELS,
+    SHUFFLE_END_HOLD_S, SPEED_60, START_EMPTY, TAINT_CONF, UNCERTAIN_MIN_OCC,
+    W_ACCEPT, W_LONELY, W_STRONG, WAVE_MIN_MARGIN, WAVE_MIN_QUALITY, WAVE_PAIRS,
+)
 
-S_LEVELS = np.linspace(0.10, 0.42, 8)       # уровни, которые пара обязана пройти
-S_FINE = np.linspace(0.02, 0.50, 25)        # где реально ищем крышки (шаг 0.02)
-SPEED_60 = 0.06                              # быстрая волна: ~0.06 длины пары за кадр при 60 FPS
-EMPTY_OCC = 0.35          # occupancy ниже — слот пуст
-START_EMPTY = 4           # столько пустых слотов (кроме открытых) — волна началась
-END_EMPTY = 2             # не больше стольких пустых — волна закончилась
-END_HOLD_S = 0.10         # ...и держится столько секунд
-MIN_BURST_S = 0.12
-MAX_BURST_S = 3.0         # дольше — это не перемешивание (ящики открывают)
-W_ACCEPT = 0.36           # минимальный вес пары
-MIN_PAIRS = 2             # волна без обменов не считается
-W_STRONG = 0.55           # пара принимается, даже если слот «не пустел» (закрыл герой)
-W_LONELY = 0.28           # добивание пары из двух одиноких соседей (ниже W_ACCEPT)
-# Волна с неположительным запасом или почти нулевым качеством — обычно
-# артефакт окклюдеров/обрывков (negative margin, q=0): не применяем обмены и
-# режем уверенность затронутых слотов. Валидные слабые волны (margin 0.118,
-# q 0.471 на 30 fps) остаются принятыми.
-WAVE_MIN_MARGIN = 0.0
-WAVE_MIN_QUALITY = 0.10
-TAINT_CONF = 0.35
+# Уровни, скорость, пороги и веса — из constants.py (S_LEVELS, S_FINE, SPEED_60,
+# EMPTY_OCC, START_EMPTY, END_EMPTY, MIN_BURST_S, MAX_BURST_S, W_ACCEPT, MIN_PAIRS,
+# W_STRONG, W_LONELY, WAVE_MIN_MARGIN, WAVE_MIN_QUALITY, TAINT_CONF).
+# Прежнее имя модуля: удержание конца волны (0.10 с) — SHUFFLE_END_HOLD_S.
+END_HOLD_S = SHUFFLE_END_HOLD_S
 
 
 def _neighbours(i, j):
@@ -73,7 +66,7 @@ def best_matching(W: np.ndarray, allowed: np.ndarray):
             if v in rest:
                 sc, pr = solve(rest - {v})
                 sc += W[u, v]
-                if sc > best[0] + 1e-12:
+                if sc > best[0] + PAIRING_EPS:
                     best = (sc, pr + ((u, v),))
         memo[key] = best
         return best
@@ -103,8 +96,8 @@ class BurstDecoder:
         q2 = b[:, None, :] - S_FINE[None, :, None] * d[:, None, :]
         self._q1 = grid.to_small(q1.reshape(-1, 2))
         self._q2 = grid.to_small(q2.reshape(-1, 2))
-        self._h1 = 0.30 * grid.side_at_y(q1.reshape(-1, 2)[:, 1]) * grid.k
-        self._h2 = 0.30 * grid.side_at_y(q2.reshape(-1, 2)[:, 1]) * grid.k
+        self._h1 = BURST_LID_HALF_FACTOR * grid.side_at_y(q1.reshape(-1, 2)[:, 1]) * grid.k
+        self._h2 = BURST_LID_HALF_FACTOR * grid.side_at_y(q2.reshape(-1, 2)[:, 1]) * grid.k
         # Индексы интегральной карты крышек не зависят от кадра — считаем один
         # раз; _accumulate берёт box_mean_at вместо повторных round/clip на кадре.
         self._map_shape = (grid.small_h, grid.small_w)
@@ -122,6 +115,7 @@ class BurstDecoder:
         return self
 
     def reset(self, classes=None):
+        """Сбросить состояние волн; classes — классы лута исходных слотов (или None)."""
         self.content = list(range(N_SLOTS))   # content[slot] = исходный слот, чей лут сейчас тут
         # классы лута исходных слотов (reveal); None — неизвестны, тогда любой
         # возможный пропущенный обмен считается способным изменить метку
@@ -148,7 +142,7 @@ class BurstDecoder:
             occ = evid.occupancy()
         if self._t_prev is not None and t > self._t_prev:
             dt = t - self._t_prev
-            self._dt = dt if self._dt is None else 0.9 * self._dt + 0.1 * min(dt, 0.2)
+            self._dt = dt if self._dt is None else DT_EMA * self._dt + DT_EMA_NEW * min(dt, DT_MAX)
         self._t_prev = t
         empty = (occ < EMPTY_OCC) & ~self.excluded
         self.empty_now = empty
@@ -202,9 +196,9 @@ class BurstDecoder:
         # между двумя кадрами ящик проезжает до SPEED_60·(60/FPS) длины пары —
         # уровень считается пройденным, если крышки видели в пределах половины шага
         fps = 1.0 / self._dt if self._dt else 60.0
-        delta = min(0.12, 0.5 * SPEED_60 * 60.0 / max(5.0, fps))
-        cov = np.stack([covf[:, np.abs(S_FINE - s) <= delta + 0.011].max(axis=1) for s in S_LEVELS], axis=1)
-        low2 = np.sort(cov, axis=1)[:, :2].mean(axis=1)
+        delta = min(DELTA_MAX, 0.5 * SPEED_60 * 60.0 / max(MIN_FPS, fps))
+        cov = np.stack([covf[:, np.abs(S_FINE - s) <= delta + DELTA_TOL].max(axis=1) for s in S_LEVELS], axis=1)
+        low2 = np.sort(cov, axis=1)[:, :LOW_LEVELS].mean(axis=1)
         W = np.zeros((N_SLOTS, N_SLOTS))
         for (i, j), w in zip(self.pairs, low2):
             W[i, j] = W[j, i] = w
@@ -223,7 +217,7 @@ class BurstDecoder:
         # Два одиноких соседа — почти наверняка недосмотренная пара (герой закрыл
         # середину, кадры 30 FPS): добиваем её, если вес не совсем нулевой.
         completed_pair = None
-        if (len(pairs) < 10 and len(lonely) == 2
+        if (len(pairs) < WAVE_PAIRS and len(lonely) == 2
                 and _neighbours(lonely[0], lonely[1])
                 and not self.excluded[lonely[0]] and not self.excluded[lonely[1]]
                 and W[lonely[0], lonely[1]] >= W_LONELY):
@@ -233,7 +227,7 @@ class BurstDecoder:
             lonely = []
         pair_conf = self._pair_conf(W, pairs)
         margin = self._margin(W, pairs)
-        q = (1.0 - min(1.0, len(lonely) / 4.0)) * min(1.0, margin / 0.25)
+        q = (1.0 - min(1.0, len(lonely) / LONELY_NORM)) * min(1.0, margin / MARGIN_NORM)
         if margin <= WAVE_MIN_MARGIN or q < WAVE_MIN_QUALITY:
             # Недостоверная волна: обмены не применяем, а уверенность всех
             # слотов режем — карта перемешивания больше не заслуживает доверия.
@@ -272,13 +266,13 @@ class BurstDecoder:
                 safe_lonely.update(lonely)
             else:
                 for k in lonely:
-                    self.slot_conf[k] = min(self.slot_conf[k], 0.3)
+                    self.slot_conf[k] = min(self.slot_conf[k], LONELY_TAINT_CONF)
         else:
             for k in lonely:
                 if label_safe(k):
                     safe_lonely.add(k)
                     continue
-                self.slot_conf[k] = min(self.slot_conf[k], 0.3)
+                self.slot_conf[k] = min(self.slot_conf[k], LONELY_TAINT_CONF)
                 if cls is not None:
                     for j in nb_slots(k):
                         if j in matched or j in lonely:
@@ -289,7 +283,7 @@ class BurstDecoder:
         # Нашли меньше — часть обменов не увидели (герой закрыл, пропали кадры):
         # под вопросом неразобранные ящики, которые за волну «проседали», и
         # разнотипные соседи одиноких. Однотипные соседи метку не меняют.
-        expected = int(np.median([len(b['pairs']) for b in self.bursts])) if len(self.bursts) >= 2 else 10
+        expected = int(np.median([len(b['pairs']) for b in self.bursts])) if len(self.bursts) >= 2 else WAVE_PAIRS
         uncertain = []
         if len(pairs) < expected:
             for k in range(N_SLOTS):
@@ -297,12 +291,12 @@ class BurstDecoder:
                     continue
                 if k in safe_lonely:
                     continue
-                if not (k in lonely or k in partner_taint or self._minocc[k] < 0.6):
+                if not (k in lonely or k in partner_taint or self._minocc[k] < UNCERTAIN_MIN_OCC):
                     continue
                 if k not in lonely and k not in partner_taint and label_safe(k):
                     safe_lonely.add(k)
                     continue
-                self.slot_conf[k] = min(self.slot_conf[k], 0.35)
+                self.slot_conf[k] = min(self.slot_conf[k], TAINT_CONF)
                 uncertain.append(k)
         # Сердце осталось без пары/слота в этой волне: его реальный путь мог
         # пройти через любой пустовавший слот (и через следующие волны), поэтому
@@ -333,7 +327,7 @@ class BurstDecoder:
                 row = W[k].copy()
                 row[[i, j]] = 0
                 alt = max(alt, float(row.max()))
-            out.append(0.3 + 0.7 * float(np.clip((W[i, j] - alt) / 0.2, 0.0, 1.0)))
+            out.append(PAIR_CONF_BASE + PAIR_CONF_SPAN * float(np.clip((W[i, j] - alt) / PAIR_CONF_SCALE, 0.0, 1.0)))
         return out
 
     @staticmethod
@@ -353,6 +347,7 @@ class BurstDecoder:
 
     # ------------------------------------------------------------------
     def quality(self) -> float:
+        """Минимальное качество разобранных волн (0.0, если волн ещё не было)."""
         if not self.bursts:
             return 0.0
         return float(min(b['quality'] for b in self.bursts))

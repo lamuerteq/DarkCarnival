@@ -23,7 +23,25 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .vision import LID_S_MAX, LID_V_MAX, LID_V_MIN, Grid
+from .vision import Grid
+from .constants import (
+    CRATE_AREA_MAX_FACTOR, CRATE_AREA_MIN_FACTOR, CRATE_ASPECT_MAX,
+    CRATE_ASPECT_MIN, CRATE_EARLY_MAX_STEP, CRATE_LID_FILL_MIN,
+    CRATE_LID_PINK_FRAC_MIN, CRATE_LID_S_LO, CRATE_LID_S_LO_FRAC_MIN,
+    CRATE_LID_S_MEAN_MAX, CRATE_LOW_SIDE_MAX, CRATE_LOW_SIDE_MIN,
+    CRATE_LOW_SUPPORT_POINTS, CRATE_LOW_SUPPORT_SPREAD, CRATE_MATCH_MIN_PX,
+    CRATE_MATCH_SIDE_FACTOR, CRATE_MAX_BBOX_FACTOR, CRATE_MIN_BLOB_AREA,
+    CRATE_MIN_VISIBLE, CRATE_PRIMARY_COMMIT_MIN, CRATE_PRIO_PRIMARY,
+    CRATE_PRIO_SIM, CRATE_PRIO_STATIC, CRATE_PRIO_VOTING, CRATE_RANSAC_MIN_PX,
+    CRATE_RANSAC_SIDE_FACTOR, CRATE_ROI_MARGIN_SIDE, CRATE_ROI_MAX_FRAC,
+    CRATE_SCALE_MAX, CRATE_SCALE_MIN, CRATE_SCALE_SPREAD_MAX,
+    CRATE_SIDE_RATIO_MAX, CRATE_SIDE_RATIO_MIN, CRATE_SIM_BATCH,
+    CRATE_SIM_COMPAT_CHUNK, CRATE_SIM_DIST_HI, CRATE_SIM_DIST_LO,
+    CRATE_SIM_MAX_CAND, CRATE_SIM_MAX_PAIRS, CRATE_SIM_MIN_ACCEPTED,
+    CRATE_SIM_SCORE_MIN_PX, CRATE_SIM_SCORE_SIDE, CRATE_SIM_SEED,
+    CRATE_SIM_SIDE_HI, CRATE_SIM_SIDE_LO, CRATE_SIM_TOP_K,
+    CRATE_STEADY_EARLY_MIN, LID_S_MAX, LID_V_MAX, LID_V_MIN,
+)
 
 _OPEN_KERNEL = np.ones((3, 3), np.uint8)
 # cv2.inRange is much faster than numpy boolean masks.  For 8-bit HSV:
@@ -34,95 +52,80 @@ _LID_HI = (179, LID_S_MAX - 1, LID_V_MAX - 1)
 _CC_ALGO = getattr(cv2, 'connectedComponentsWithStatsWithAlgorithm', None)
 _CCL_FAST = getattr(cv2, 'CCL_SPAGHETTI', None)
 
+# Пороги и параметры трекера — из constants.py (CRATE_*); приватные имена
+# модуля сохранены реэкспортом для тестов и совместимости.
 # Candidate blob filter, relative to the nominal lid sizes (scaled to frame).
-_AREA_MIN_FACTOR = 0.2        # min area = 0.2 * min_side^2
-_AREA_MAX_FACTOR = 4.0        # max area = 4.0 * max_side^2
-_ASPECT_MIN = 0.5             # bbox width / height
-_ASPECT_MAX = 2.2
-_MAX_BBOX_FACTOR = 3.0        # reject long / huge background blobs
-_MIN_BLOB_AREA = 4.0
+_AREA_MIN_FACTOR = CRATE_AREA_MIN_FACTOR        # min area = 0.2 * min_side^2
+_AREA_MAX_FACTOR = CRATE_AREA_MAX_FACTOR        # max area = 4.0 * max_side^2
+_ASPECT_MIN = CRATE_ASPECT_MIN                  # bbox width / height
+_ASPECT_MAX = CRATE_ASPECT_MAX
+_MAX_BBOX_FACTOR = CRATE_MAX_BBOX_FACTOR        # reject long / huge background blobs
+_MIN_BLOB_AREA = CRATE_MIN_BLOB_AREA
 
-# Appearance gate for candidate blobs.  The broad HSV lid mask also catches
-# warm brown pedestal boards, UI parchment and grey terrain on real frames.
-# Real crate lids are desaturated pinkish-grey: most pixels have low
-# saturation (S < 50) and both R and B at/above G (the neon pink-grey tint),
-# whereas pedestal wood is warmer (B below G) and more saturated.
-_LID_S_LO = 50                # "low saturation" pixel threshold
-_LID_S_MEAN_MAX = 54.0        # mean saturation of a lid blob
-_LID_S_LO_FRAC_MIN = 0.28     # fraction of pixels with S < _LID_S_LO
-_LID_PINK_FRAC_MIN = 0.55     # fraction with R >= G-1 and B >= G-1
-_LID_FILL_MIN = 0.25          # blob area / bbox area
+# Appearance gate for candidate blobs.
+_LID_S_LO = CRATE_LID_S_LO                      # "low saturation" pixel threshold
+_LID_S_MEAN_MAX = CRATE_LID_S_MEAN_MAX          # mean saturation of a lid blob
+_LID_S_LO_FRAC_MIN = CRATE_LID_S_LO_FRAC_MIN    # fraction of pixels with S < _LID_S_LO
+_LID_PINK_FRAC_MIN = CRATE_LID_PINK_FRAC_MIN    # fraction with R >= G-1 and B >= G-1
+_LID_FILL_MIN = CRATE_LID_FILL_MIN              # blob area / bbox area
 
-# Detected lid side vs transform-predicted size.  Unclipped blobs outside
-# this ratio are not lids of that slot (rejects random grey blobs); blobs
-# touching the frame border are exempt because their visible area is clipped.
-_SIDE_RATIO_MIN = 0.6
-_SIDE_RATIO_MAX = 1.8
+# Detected lid side vs transform-predicted size.
+_SIDE_RATIO_MIN = CRATE_SIDE_RATIO_MIN
+_SIDE_RATIO_MAX = CRATE_SIDE_RATIO_MAX
 
-# Fits supported by fewer points overfit (a homography has 8 DOF), so 4-5
-# point solutions must look like a plausible, nearly uniform camera move.
-_LOW_SUPPORT_POINTS = 6
-_LOW_SUPPORT_SPREAD = 2.2
-_LOW_SIDE_MIN = 0.7
-_LOW_SIDE_MAX = 1.43
+# Fits supported by fewer points overfit (a homography has 8 DOF).
+_LOW_SUPPORT_POINTS = CRATE_LOW_SUPPORT_POINTS
+_LOW_SUPPORT_SPREAD = CRATE_LOW_SUPPORT_SPREAD
+_LOW_SIDE_MIN = CRATE_LOW_SIDE_MIN
+_LOW_SIDE_MAX = CRATE_LOW_SIDE_MAX
 
 # Prediction -> detection matching.
-_MATCH_SIDE_FACTOR = 1.6      # tolerance along the lid side ...
-_MATCH_MIN_PX = 30.0          # ... but never below this (in reference px)
+_MATCH_SIDE_FACTOR = CRATE_MATCH_SIDE_FACTOR    # tolerance along the lid side ...
+_MATCH_MIN_PX = CRATE_MATCH_MIN_PX              # ... but never below this (reference px)
 
 # RANSAC homography / reprojection gate.
-_RANSAC_MIN_PX = 8.0
-_RANSAC_SIDE_FACTOR = 0.35
+_RANSAC_MIN_PX = CRATE_RANSAC_MIN_PX
+_RANSAC_SIDE_FACTOR = CRATE_RANSAC_SIDE_FACTOR
 
 # Sanity limits for the fitted nominal-grid -> frame homography.
-_SCALE_MIN = 0.2
-_SCALE_MAX = 5.0
-_SCALE_SPREAD_MAX = 8.0
+_SCALE_MIN = CRATE_SCALE_MIN
+_SCALE_MAX = CRATE_SCALE_MAX
+_SCALE_SPREAD_MAX = CRATE_SCALE_SPREAD_MAX
 
-# Global similarity re-acquisition (pair-invariant RANSAC).  Used only when
-# the cheap hypotheses leave candidates unexplained (e.g. an abrupt combined
-# zoom + rotation + pan).  Bounds allow for perspective/size measurement noise.
-_SIM_SIDE_LO, _SIM_SIDE_HI = 0.80, 1.25       # candidate side ratio vs slot sides
-_SIM_DIST_LO, _SIM_DIST_HI = 0.80, 1.25       # candidate pair length vs scaled slot pair
-_SIM_SCORE_SIDE = 0.8                         # inlier gate while scoring hypotheses
-_SIM_SCORE_MIN_PX = 8.0
-_SIM_BATCH = 128
-_SIM_TOP_K = 2                                # hypotheses verified with a full homography
-_SIM_MAX_PAIRS = 320                          # sampled compatible pair hypotheses
-_SIM_COMPAT_CHUNK = 32                        # slot-pair rows per compatibility block
-_SIM_MIN_ACCEPTED = 6                         # evidence needed for a global re-acquire
-_SIM_MAX_CAND = 48                            # skip search on extremely cluttered frames
-_SIM_SEED = 0x0C0FFEE
+# Global similarity re-acquisition (pair-invariant RANSAC).
+_SIM_SIDE_LO, _SIM_SIDE_HI = CRATE_SIM_SIDE_LO, CRATE_SIM_SIDE_HI
+_SIM_DIST_LO, _SIM_DIST_HI = CRATE_SIM_DIST_LO, CRATE_SIM_DIST_HI
+_SIM_SCORE_SIDE = CRATE_SIM_SCORE_SIDE          # inlier gate while scoring hypotheses
+_SIM_SCORE_MIN_PX = CRATE_SIM_SCORE_MIN_PX
+_SIM_BATCH = CRATE_SIM_BATCH
+_SIM_TOP_K = CRATE_SIM_TOP_K                    # hypotheses verified with a full homography
+_SIM_MAX_PAIRS = CRATE_SIM_MAX_PAIRS            # sampled compatible pair hypotheses
+_SIM_COMPAT_CHUNK = CRATE_SIM_COMPAT_CHUNK      # slot-pair rows per compatibility block
+_SIM_MIN_ACCEPTED = CRATE_SIM_MIN_ACCEPTED      # evidence needed for a global re-acquire
+_SIM_MAX_CAND = CRATE_SIM_MAX_CAND              # skip search on extremely cluttered frames
+_SIM_SEED = CRATE_SIM_SEED
 
-# A strong tracked fit (>= this many accepted crates, not a one-frame jump)
-# is trusted as-is: the static / translation-vote / global-similarity fallbacks
-# only ever add a crate or two on such frames and cost most of the frame time.
-_PRIMARY_COMMIT_MIN = 15
-# В фазе покоя (SETTLED/OPENING) основной трек можно принимать раньше, но
-# только пока видно достаточно ящиков: на 4-8 ящиках у края поля возможна
-# периодическая подмена lock'а, и полная лестница гипотез надёжнее.
-_STEADY_EARLY_MIN = 10
+# A strong tracked fit is trusted as-is.
+_PRIMARY_COMMIT_MIN = CRATE_PRIMARY_COMMIT_MIN
+# В фазе покоя (SETTLED/OPENING) основной трек можно принимать раньше.
+_STEADY_EARLY_MIN = CRATE_STEADY_EARLY_MIN
 
 # Steady-state detection window around the projected slots, in max lid sides.
-# If the primary fit is weak or lost, update() retries on the full frame.
-_ROI_MARGIN_SIDE = 1.5
-_ROI_MAX_FRAC = 0.85
+_ROI_MARGIN_SIDE = CRATE_ROI_MARGIN_SIDE
+_ROI_MAX_FRAC = CRATE_ROI_MAX_FRAC
 
-# Extra guard for the early-commit shortcut (stricter than _jumped's 0.9
-# spacing): a wrong periodic/sheared lock one frame after a jump can move all
-# slots by just under 0.9 spacing, while a genuine steady frame moves far less.
-# Rejecting the shortcut only sends that frame through the full recovery ladder.
-_EARLY_MAX_STEP = 0.5           # max slot displacement, in min spacing
+# Extra guard for the early-commit shortcut.
+_EARLY_MAX_STEP = CRATE_EARLY_MAX_STEP          # max slot displacement, in min spacing
 
 _NO_PTS = np.zeros((0, 2), dtype=np.float64)
 _NO_SIDE = np.zeros((0,), dtype=np.float64)
 _NO_CLIP = np.zeros((0,), dtype=bool)
 
 # Hypothesis priorities (higher wins when two hypotheses accept the same count).
-_PRIO_STATIC = 0
-_PRIO_PRIMARY = 1
-_PRIO_VOTING = 2
-_PRIO_SIM = 3
+_PRIO_STATIC = CRATE_PRIO_STATIC
+_PRIO_PRIMARY = CRATE_PRIO_PRIMARY
+_PRIO_VOTING = CRATE_PRIO_VOTING
+_PRIO_SIM = CRATE_PRIO_SIM
 
 
 @dataclass
@@ -223,7 +226,7 @@ class CrateTracker:
     new immutable-friendly snapshot, so no locks are needed.
     """
 
-    MIN_VISIBLE = 4
+    MIN_VISIBLE = CRATE_MIN_VISIBLE
 
     def __init__(self, grid: Grid, min_visible: int = 4):
         self.grid = grid
@@ -269,6 +272,7 @@ class CrateTracker:
 
     @property
     def state(self) -> TrackerState:
+        """Latest published TrackerState snapshot (safe to read from UI thread)."""
         return self._state
 
     def update(self, frame: np.ndarray) -> TrackerState:

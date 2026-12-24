@@ -25,20 +25,26 @@ import time
 import tkinter as tk
 from typing import Any, Iterable, Mapping
 
+from .constants import (
+    BADGE_INK, BADGE_WHITE, BOTTOM_CONTENT_FONT, COLOR_BG, COLOR_DIM,
+    COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PANEL, COLOR_PURPLE,
+    COLOR_RED, CONF_BAR_GAP, CONF_BAR_H, CONF_HIGH, DEFAULT_SIDE, GLOW_PAD,
+    HALF_SCALE, LOW_CONF, MIN_HALF, OVERLAY_CONF_TRACK, OVERLAY_FONT,
+    OVERLAY_KEY, PILL_GAP, PILL_H, PILL_MIN_W, TOPMOST_INTERVAL,
+    TOP_CONTENT_FONT, WARN_BG,
+)
+
 IS_WIN = sys.platform.startswith('win')
 
-# --- палитра / ключ прозрачности --------------------------------------------
-KEY = '#010203'           # цвет-ключ прозрачности; им нельзя рисовать
-CRATE_COLOR = '#8f5cff'   # фиолетовый контур обычного (скрытого) ящика
-OPENED_COLOR = '#5d4a78'  # приглушённый открытый ящик
-HEART_COLOR = '#ff4d6d'   # сердце
-BIG_COLOR = '#f5c542'     # большой мешок «500»
-MUTED = '#9a86b8'         # подсказки / пауза
-BADGE_DARK = '#140b1f'    # обводка значков
-PILL_BG = '#1c1029'       # тёмная плашка под значением лута
-WARN_BG = '#3b2a10'       # фон значка «?»
-BADGE_WHITE = '#ffffff'
-BADGE_INK = '#2a1600'
+# --- палитра / ключ прозрачности (значения — из constants.py) ---------------
+KEY = OVERLAY_KEY            # цвет-ключ прозрачности; им нельзя рисовать
+CRATE_COLOR = COLOR_PURPLE   # фиолетовый контур обычного (скрытого) ящика
+OPENED_COLOR = COLOR_DIM     # приглушённый открытый ящик
+HEART_COLOR = COLOR_RED      # сердце
+BIG_COLOR = COLOR_GOLD       # большой мешок «500»
+MUTED = COLOR_MUTED          # подсказки / пауза
+BADGE_DARK = COLOR_BG        # обводка значков
+PILL_BG = COLOR_PANEL        # тёмная плашка под значением лута
 
 HEART = 'heart'           # совпадает с vision.HEART
 BIG = 'big'               # совпадает с vision.BIG
@@ -47,26 +53,16 @@ LIVE_PHASES = ('shuffle', 'settled', 'opening')
 ICON_OF_KIND = {
     'heart': 'heart', 'big': 'bag', 'crate': 'crate', 'opened': 'opened',
 }
-LOW_CONF = 0.6
-CONF_HIGH = 0.80          # >= 0.80 — зелёная уверенность
-CONF_GREEN = '#5fe3a1'
-CONF_GOLD = '#f5c542'
-CONF_RED = '#ff4d6d'
-CONF_TRACK = '#2a1b40'    # фон полоски уверенности под ящиком
-CONF_BAR_H = 4.0          # толщина полоски уверенности, px
-CONF_BAR_GAP = 3.0        # отступ полоски вниз от рамки ящика, px
-DEFAULT_SIDE = 30.0
-MIN_HALF = 12.0
-HALF_SCALE = 0.85
-GLOW_PAD = 5
-PILL_H = 24.0
-PILL_GAP = 3.0
-PILL_MIN_W = 24.0
-TOP_CONTENT_FONT = 12
-BOTTOM_CONTENT_FONT = 10
-TOPMOST_INTERVAL = 0.5   # как часто переподнимать окно поверх игры, сек
+CONF_GREEN = COLOR_GREEN
+CONF_GOLD = COLOR_GOLD
+CONF_RED = COLOR_RED
+CONF_TRACK = OVERLAY_CONF_TRACK    # фон полоски уверенности под ящиком
+# CONF_BAR_H, CONF_BAR_GAP, DEFAULT_SIDE, MIN_HALF, HALF_SCALE, GLOW_PAD,
+# PILL_H, PILL_GAP, PILL_MIN_W, TOP_CONTENT_FONT, BOTTOM_CONTENT_FONT,
+# TOPMOST_INTERVAL, LOW_CONF, CONF_HIGH, WARN_BG, BADGE_WHITE, BADGE_INK —
+# импортированы из constants.py.
 _CACHE_UNCACHED = object()   # кэш отрисовки ещё не инициализирован (__new__ в тестах)
-FONT = 'Segoe UI'
+FONT = OVERLAY_FONT
 
 # --- Win32-константы ----------------------------------------------------------
 WS_EX_LAYERED = 0x00080000
@@ -638,6 +634,7 @@ class OverlayWindow:
         return True
 
     def hide(self) -> None:
+        """Скрыть окно оверлея (сбросить ключ отрисовки)."""
         self._visible = False
         self._render_key = None      # после показа окно должно перерисоваться заново
         if self._destroyed:
@@ -648,6 +645,7 @@ class OverlayWindow:
             pass
 
     def destroy(self) -> None:
+        """Уничтожить окно оверлея (повторный вызов безопасен)."""
         self._visible = False
         self._destroyed = True
         self._render_key = None

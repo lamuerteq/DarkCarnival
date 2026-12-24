@@ -22,6 +22,11 @@ import cv2
 import numpy as np
 
 from .vision import N_SLOTS, COLS, ROWS, REF_CORNERS, REF_W, REF_H, Grid, grid_homography
+from .constants import (
+    BLUE_HI, BLUE_LO, CALIB_GRID_HI_FRAC, CALIB_GRID_LO_FRAC,
+    CALIB_GRID_MIN_H_FRAC, CALIB_GRID_MIN_W_FRAC, GOLD_HI, GOLD_LO, RED_HI1,
+    RED_HI2, RED_LO1, RED_LO2,
+)
 
 # Канонические координаты слотов в единичном квадрате (как в Grid).
 UV = np.array([[c / (COLS - 1), r / (ROWS - 1)] for r in range(ROWS) for c in range(COLS)],
@@ -34,10 +39,11 @@ _OPEN_KERNEL = np.ones((3, 3), np.uint8)
 _CC_ALGO = getattr(cv2, 'connectedComponentsWithStatsWithAlgorithm', None)
 _CCL_FAST = getattr(cv2, 'CCL_SPAGHETTI', None)
 
-_GOLD_LO, _GOLD_HI = (10, 90, 105), (34, 255, 255)
-_RED_LO1, _RED_HI1 = (0, 140, 110), (7, 255, 255)
-_RED_LO2, _RED_HI2 = (172, 140, 110), (179, 255, 255)
-_BLUE_LO, _BLUE_HI = (90, 90, 80), (130, 255, 255)
+# Пороги цветовых масок — из constants.py (как в vision).
+_GOLD_LO, _GOLD_HI = GOLD_LO, GOLD_HI
+_RED_LO1, _RED_HI1 = RED_LO1, RED_HI1
+_RED_LO2, _RED_HI2 = RED_LO2, RED_HI2
+_BLUE_LO, _BLUE_HI = BLUE_LO, BLUE_HI
 
 
 def _cc_stats(mask: np.ndarray):
@@ -85,12 +91,12 @@ def _valid_H(H, frame_w=REF_W, frame_h=REF_H):
         signs.append(float((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])))
     if not (all(s > 0 for s in signs) or all(s < 0 for s in signs)):
         return False
-    if pred[:, 0].max() - pred[:, 0].min() < 0.17 * frame_w:
+    if pred[:, 0].max() - pred[:, 0].min() < CALIB_GRID_MIN_W_FRAC * frame_w:
         return False
-    if pred[:, 1].max() - pred[:, 1].min() < 0.08 * frame_h:
+    if pred[:, 1].max() - pred[:, 1].min() < CALIB_GRID_MIN_H_FRAC * frame_h:
         return False
-    if (pred[:, 0].min() < -0.35 * frame_w or pred[:, 0].max() > 1.35 * frame_w
-            or pred[:, 1].min() < -0.35 * frame_h or pred[:, 1].max() > 1.35 * frame_h):
+    if (pred[:, 0].min() < CALIB_GRID_LO_FRAC * frame_w or pred[:, 0].max() > CALIB_GRID_HI_FRAC * frame_w
+            or pred[:, 1].min() < CALIB_GRID_LO_FRAC * frame_h or pred[:, 1].max() > CALIB_GRID_HI_FRAC * frame_h):
         return False
     return True
 
@@ -713,11 +719,13 @@ class RevealCalibrator:
         self.last_fit = None
 
     def reset(self):
+        """Сбросить накопленную серию кадров показа и таймер попыток."""
         self._last_try = -1e9
         self._fits = []
         self.last_fit = None
 
     def observe(self, frame, t):
+        """Попытка калибровки показа; вернуть (Grid|None, info|None) при стабильной серии."""
         if frame is None or getattr(frame, 'ndim', 0) < 2:
             return None, None
         if t - self._last_try < self.interval - 1e-6:
@@ -809,6 +817,7 @@ class FieldCalibrator:
         self.last_tracker_count = 0
 
     def reset(self, t_drop=None):
+        """Сбросить серии наблюдений поля; t_drop — момент падения ящиков."""
         self.t_drop = None if t_drop is None else float(t_drop)
         self._last_try = -1e9
         self._lid_run = []

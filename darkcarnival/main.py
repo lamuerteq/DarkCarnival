@@ -33,11 +33,20 @@ from .session import (
 from .trigger import IDLE as ST_IDLE, GAME as ST_GAME
 from .vision import Grid
 from .watcher import Watcher
+from .constants import (
+    CAPTURE_RETRY_S, F8_REPEAT_GUARD_S, FOCUS_FULL_CHECK_S, GRID_POS_FRAC_Y,
+    GRID_POS_MARGIN_PX, GRID_POS_SIDE_MARGIN_PX, GRID_POS_TOP_PX,
+    LIVE_ACTIVE_SLEEP_S, LIVE_EPS, LIVE_FPS_WINDOW_S, LIVE_IDLE_SLEEP_S,
+    LIVE_INACTIVE_FPS, LIVE_INACTIVE_SLEEP_S, LIVE_JOIN_TIMEOUT_S,
+    LIVE_RESUME_PAUSE_S, LOOP_HEARTBEAT_STALE_S, TRACKER_MIN_INTERVAL_S,
+    VK_ESCAPE, VK_F8,
+)
 
 # ESP-трекер ящиков нужен только в фазах, где ящики реально есть на экране
 # (в idle/armed/reveal их нет — не тратим ~13 мс на кадр вхолостую).
 TRACKED_PHASES = frozenset({PH_DROP, PH_SHUFFLE, PH_SETTLED, PH_OPENING})
-TRACKER_MIN_INTERVAL_S = 1.0 / 30.0   # не чаще ~30 обновлений трекера в секунду
+# TRACKER_MIN_INTERVAL_S, VK_F8, FOCUS_FULL_CHECK_S, CAPTURE_RETRY_S,
+# LIVE_RESUME_PAUSE_S и тайминги live-петли — из constants.py.
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Собранный exe (PyInstaller): config.json рядом с exe, а не во временной папке.
@@ -54,7 +63,6 @@ try:
 except Exception:
     C_A = C_OK = C_WARN = C_BAD = C_DIM = C_R = ''
 
-VK_F8 = 0x77
 logger = get_logger(__name__)
 
 
@@ -190,13 +198,16 @@ class LiveRunner:
 
     @property
     def session(self):
+        """Текущая сессия Watcher (Session)."""
         return self.watcher.session
 
     @property
     def stage(self):
+        """Текущая стадия Watcher (IDLE | ARMED | GAME)."""
         return self.watcher.stage
 
     def start(self):
+        """Запустить захват и поток декодера LiveRunner."""
         self.cap.start()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -290,7 +301,7 @@ class LiveRunner:
         last_t = getattr(self, '_last_tracker_t', -1e9)
         # допуск 1e-9 с: ровно 2 кадра при 60 к/с не должны «съедаться» ошибкой
         # округления float (иначе трекер обновлялся бы реже ~30 Гц)
-        if t - last_t >= TRACKER_MIN_INTERVAL_S - 1e-9:
+        if t - last_t >= TRACKER_MIN_INTERVAL_S - LIVE_EPS:
             try:
                 tracker.steady_hint = self._tracker_steady()
             except Exception:
@@ -306,8 +317,8 @@ class LiveRunner:
             while not self._stop.is_set():
                 if not getattr(self, '_active', True):
                     # Dota не в фокусе: ничего не разбираем, захват почти спит
-                    self.cap.fps = 4
-                    time.sleep(0.02)
+                    self.cap.fps = LIVE_INACTIVE_FPS
+                    time.sleep(LIVE_INACTIVE_SLEEP_S)
                     continue
                 # в простое захват почти не нужен: 4 к/с, панель найдена — до 60
                 # (ловим короткий TITLE), игра — полный
@@ -317,7 +328,7 @@ class LiveRunner:
                         or ts < getattr(self, '_active_since', 0.0)):
                     # В ARMED новый кадр (60 к/с ≈ 16.7 мс) ждём без 20-мс сна:
                     # иначе короткий TITLE в 2 кадра проскакивает между выборками.
-                    time.sleep(0.02 if self.watcher.stage == ST_IDLE else 0.002)
+                    time.sleep(LIVE_IDLE_SLEEP_S if self.watcher.stage == ST_IDLE else LIVE_ACTIVE_SLEEP_S)
                     continue
                 last = seq
                 if self._t0 is None:
@@ -335,7 +346,7 @@ class LiveRunner:
                 self._loop_heartbeat = time.monotonic()
                 now = time.perf_counter()
                 times.append(now)
-                while times and now - times[0] > 1.0:
+                while times and now - times[0] > LIVE_FPS_WINDOW_S:
                     times.pop(0)
                 self.fps = float(len(times))
         except Exception as e:
@@ -358,16 +369,18 @@ class LiveRunner:
 
     @property
     def paused(self):
+        """True, если текущая сессия на паузе."""
         return self.session.paused
 
     def toggle_pause(self):
+        """F8: переключить паузу сессии и снять блокировку мыши."""
         with self._mutex:
             # Не трогаем reason до _sync_lock: хук мог сам снять блокировку по F8,
             # и этот же нажим уже поставил сессию на паузу.
             if self.watcher.stage == ST_GAME:
                 self._sync_lock()
                 same_press = (self.session.paused and not self.session.mouse_locked
-                              and time.monotonic() - self._f8_pause_at < 0.5)
+                              and time.monotonic() - self._f8_pause_at < F8_REPEAT_GUARD_S)
                 if same_press:
                     # Этот F8 уже обработан хуком — не снимаем паузу тем же нажатием.
                     self._f8_pause_at = -1e9
@@ -407,10 +420,11 @@ class LiveRunner:
             self._mutex.release()
 
     def stop(self):
+        """Остановить поток декодера, освободить мышь и погасить захват."""
         self.inputlock.close()
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=LIVE_JOIN_TIMEOUT_S)
         self.cap.stop()
 
 
@@ -526,10 +540,6 @@ def _grid_focused(win):
         return fg is not None and int(fg) == int(win.hwnd)
     except Exception:
         return False
-
-
-FOCUS_FULL_CHECK_S = 0.5      # полный поиск окна Dota (позиция/размер) — 2 раза в секунду
-CAPTURE_RETRY_S = 1.0         # пауза перед пересозданием умершего захвата
 
 
 def _grid_visible(active, stage, res):
@@ -699,9 +709,6 @@ def _live_should_finish(cfg, runner):
     return bool(res and getattr(res, 'finished', False))
 
 
-LIVE_RESUME_PAUSE_S = 1.0     # пауза перед авто-возвратом в ожидание (wait)
-
-
 def _run_live_until_stopped(cfg, run=None, sleep=None, pause_s=LIVE_RESUME_PAUSE_S):
     """Пункт 1 меню и `live`: в режиме wait не выходим в меню после игры.
 
@@ -835,10 +842,10 @@ def run_live(cfg, background=True):
             # На второй монитор справа; иначе под полем ящиков.
             sw, _sh = capture.screen_size()
             gw, _gh = grid_win.size()
-            if l + w + 10 + gw <= sw:
-                gx, gy = l + w + 10, t + 60
+            if l + w + GRID_POS_MARGIN_PX + gw <= sw:
+                gx, gy = l + w + GRID_POS_MARGIN_PX, t + GRID_POS_TOP_PX
             else:
-                gx, gy = l + w - gw - 12, t + int(0.68 * h)
+                gx, gy = l + w - gw - GRID_POS_SIDE_MARGIN_PX, t + int(GRID_POS_FRAC_Y * h)
         grid_win.place(gx, gy)
         grid_win.win.bind('<Escape>', stop)
         if os.name == 'nt' and not grid_win.hidden_from_capture:
@@ -970,19 +977,19 @@ def run_live(cfg, background=True):
                 logger.debug('Dota 2 focus lost')
 
         if state['running']:
-            if time.monotonic() - runner._loop_heartbeat < 0.25:
+            if time.monotonic() - runner._loop_heartbeat < LOOP_HEARTBEAT_STALE_S:
                 runner.inputlock.heartbeat()
             runner.maintenance()
             # Конец очередной игры в wait — не повод выходить: watcher уже
             # сбросил сессию в ожидание. Завершаем только при after_game
             # exit/menu либо по явному Esc вне окна Dota (консоль/схема).
             done = _live_should_finish(cfg, runner)
-            esc = bool(_key_down(0x1b)) and _esc_quits_live(state['active'], grid_win)
+            esc = bool(_key_down(VK_ESCAPE)) and _esc_quits_live(state['active'], grid_win)
             if done or esc:
                 state['quit'] = True
                 if not done:
                     state['explicit_stop'] = True
-        elif bool(_key_down(0x1b)) and _esc_quits_live(state['active'], grid_win):
+        elif bool(_key_down(VK_ESCAPE)) and _esc_quits_live(state['active'], grid_win):
             state['quit'] = True
             state['explicit_stop'] = True
 
@@ -1070,6 +1077,7 @@ def run_live(cfg, background=True):
 # Меню
 # ======================================================================
 def banner(cfg):
+    """Напечатать баннер меню с состоянием окна, захвата и настроек."""
     capture.PREFERRED = cfg.get('capture', 'auto')
     st = _presence_text(cfg)
     mode_label = _display_mode_label(_display_mode(cfg))
@@ -1093,6 +1101,7 @@ def banner(cfg):
 
 
 def menu():
+    """Интерактивное консольное меню (пункты 1/2/3/0)."""
     cfg = cfgmod.load(BASE_DIR)
     while True:
         banner(cfg)
@@ -1132,6 +1141,7 @@ def menu():
 
 
 def main(argv=None):
+    """Точка входа: меню без аргументов или `live` для фонового режима."""
     try:
         setup_logging()
     except Exception:

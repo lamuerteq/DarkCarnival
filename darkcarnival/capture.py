@@ -9,6 +9,12 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .constants import (
+    CAPTURE_FPS_MAX, CAPTURE_FPS_MIN, CAPTURE_JOIN_TIMEOUT_S, GA_ROOT,
+    GRAB_ONCE_POLL_S, GRAB_ONCE_RETRIES, NO_FRAME_SWITCH_S, PREFERRED,
+    PROCESS_LIST_TIMEOUT_S, SCREEN_FALLBACK_H, SCREEN_FALLBACK_W,
+)
+
 
 # bettercam (через comtypes) на Python 3.11+/Windows 11 при потере доступа к
 # Desktop Duplication (alt-tab, смена режима, оверлеи) печатает
@@ -44,8 +50,7 @@ except Exception:
     _HAS_MSS = False
 
 
-PREFERRED = 'auto'        # 'auto' | 'bettercam' | 'mss' (ставит main из config)
-NO_FRAME_SWITCH_S = 2.0   # bettercam молчит дольше — переходим на mss
+# PREFERRED, NO_FRAME_SWITCH_S, GA_ROOT и таймауты захвата — из constants.py.
 
 
 def _use_bettercam() -> bool:
@@ -53,21 +58,22 @@ def _use_bettercam() -> bool:
 
 
 def backend_name() -> str:
+    """Имя активного бэкенда захвата: bettercam (с запасным mss), mss или «нет»."""
     if _use_bettercam():
         return 'bettercam' + (' (запасной mss)' if _HAS_MSS else '')
     return 'mss' if _HAS_MSS else 'нет'
 
 
 def screen_size() -> tuple[int, int]:
+    """Размер экрана в пикселях; при ошибке — запасные 1920x1080."""
     try:
         import ctypes
         u = ctypes.windll.user32
         return int(u.GetSystemMetrics(0)), int(u.GetSystemMetrics(1))
     except Exception:
-        return 1920, 1080
+        return SCREEN_FALLBACK_W, SCREEN_FALLBACK_H
 
 
-GA_ROOT = 2
 _USER32 = None
 
 
@@ -251,7 +257,7 @@ def _process_running(exe: str) -> bool:
         import subprocess
         proc = subprocess.run(
             ['tasklist', '/FI', f'IMAGENAME eq {name}', '/NH'],
-            capture_output=True, text=True, errors='replace', timeout=2,
+            capture_output=True, text=True, errors='replace', timeout=PROCESS_LIST_TIMEOUT_S,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         return name.lower() in (proc.stdout or '').lower()
@@ -303,7 +309,7 @@ class ScreenCapture:
 
     def __init__(self, region: tuple[int, int, int, int], fps: int = 60) -> None:
         self.region = region  # (left, top, width, height)
-        self.fps = max(5, min(int(fps), 240))
+        self.fps = max(CAPTURE_FPS_MIN, min(int(fps), CAPTURE_FPS_MAX))
         self._frame = None
         self._ts = 0.0
         self._seq = 0
@@ -449,6 +455,7 @@ class ScreenCapture:
         return _run
 
     def start(self) -> ScreenCapture:
+        """Запустить поток захвата (идемпотентно); вернуть self."""
         with self._start_lock:
             thread = self._thread
             if thread is not None and not self._stop.is_set():
@@ -497,9 +504,10 @@ class ScreenCapture:
             return (None, -1, 0.0) if self._frame is None else (self._frame, self._seq, self._ts)
 
     def stop(self) -> None:
+        """Остановить поток захвата и дождаться его завершения."""
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=1.5)
+            self._thread.join(timeout=CAPTURE_JOIN_TIMEOUT_S)
 
 
 def grab_once(region: tuple[int, int, int, int]) -> np.ndarray:
@@ -511,11 +519,11 @@ def grab_once(region: tuple[int, int, int, int]) -> np.ndarray:
         try:
             cam = bettercam.create(output_color='BGR')
             img = None
-            for _ in range(20):       # первый grab иногда None
+            for _ in range(GRAB_ONCE_RETRIES):       # первый grab иногда None
                 img = cam.grab(region=(left, top, left + w, top + h))
                 if img is not None:
                     return np.ascontiguousarray(img)
-                time.sleep(0.05)
+                time.sleep(GRAB_ONCE_POLL_S)
         except Exception:
             pass
         finally:

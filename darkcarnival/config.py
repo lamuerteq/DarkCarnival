@@ -6,15 +6,17 @@ import os
 from typing import Any, Mapping
 
 from . import vision
+from .constants import (
+    AFTER_GAME_MODES, APP_NAME, CONFIG_NAME, DEFAULT_AFTER_GAME,
+    DEFAULT_DISPLAY_MODE, DISPLAY_MODE_LABELS, DISPLAY_MODES, OLD_APP_NAME,
+)
 
-APP_NAME = 'DarkCarnival'
-# Прежнее имя папки настроек (до переименования в v1.2.4): нужно только для
-# однократной миграции старого пользовательского config.json.
-OLD_APP_NAME = 'DarkCarnaval'
-CONFIG_NAME = 'config.json'
+# APP_NAME, OLD_APP_NAME, CONFIG_NAME, DISPLAY_MODES, DISPLAY_MODE_LABELS,
+# DEFAULT_DISPLAY_MODE, AFTER_GAME_MODES, DEFAULT_AFTER_GAME — из constants.py.
 
 
 def default_config() -> dict[str, Any]:
+    """Вернуть конфиг по умолчанию (все ключи и значения схемы v3)."""
     return {
         'version': 3,
         'window_title': 'Dota 2',
@@ -36,18 +38,6 @@ def default_config() -> dict[str, Any]:
         'grid_y': None,
         'check_updates': True,      # проверять обновления на GitHub при запуске
     }
-
-
-DISPLAY_MODES = ('window', 'overlay', 'both')
-DISPLAY_MODE_LABELS = {
-    'window': 'окно поверх игры',
-    'overlay': 'поверх Dota (ESP)',
-    'both': 'оба (окно + ESP)',
-}
-DEFAULT_DISPLAY_MODE = 'both'
-
-AFTER_GAME_MODES = ('wait', 'exit', 'menu')
-DEFAULT_AFTER_GAME = 'wait'
 
 
 def _after_game_mode(cfg: Mapping[str, Any] | None) -> str:
@@ -151,6 +141,7 @@ def _apply_loaded(cfg: dict[str, Any], data: Mapping[str, Any]) -> None:
 
 
 def load(base_dir: str | None = None) -> dict[str, Any]:
+    """Загрузить config.json из папки пользователя (с миграцией старых файлов)."""
     cfg = default_config()
     p = config_path(base_dir)
     if os.path.exists(p):
@@ -179,6 +170,7 @@ def load(base_dir: str | None = None) -> dict[str, Any]:
 
 
 def save(base_dir: str | None, cfg: Mapping[str, Any]) -> None:
+    """Атомарно сохранить cfg в config.json в папке пользователя."""
     p = config_path(base_dir)
     os.makedirs(data_dir(), exist_ok=True)
     tmp = p + '.tmp'

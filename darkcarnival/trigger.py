@@ -24,16 +24,30 @@ import zlib
 import cv2
 import numpy as np
 
+from .constants import (
+    DIGITS_MIN, DIGITS_RECENT_S, EARLY_EXIT, EN_SPLIT, PANEL_EN_TPL_W,
+    PANEL_EVERY_S, PANEL_GONE_S, PANEL_MIN, PANEL_ON, PANEL_ROI_MIN_H,
+    PANEL_ROI_MIN_W, PANEL_ROI_X0, PANEL_ROI_X1, PANEL_ROI_Y0, PANEL_ROI_Y1,
+    PANEL_SCALES, PANEL_TPL_H, PANEL_TPL_W, RETRY_COOLDOWN_S, TEXT_SPLIT,
+    TEXT_TH, TEXT_TH_EN, TIMER_DARK_V_MAX, TIMER_DIGITS_DARK,
+    TIMER_DIGITS_EXTENT, TIMER_END_DARK, TIMER_END_EXTENT, TIMER_END_GLYPHS,
+    TIMER_EVERY_S, TIMER_FALLBACK_DARK, TIMER_INV_SCALES, TIMER_LABEL_ON,
+    TIMER_LABEL_S_MAX, TIMER_LABEL_V_MIN, TIMER_MAIN_S_MAX, TIMER_MAIN_V_MIN,
+    TIMER_ROI_H, TIMER_ROI_HALF_W, TIMER_ROI_W, TIMER_TITLE_DARK,
+    TIMER_TITLE_EXTENT, TIMER_TITLE_LABEL_MAX, TITLE_BAND_H, TITLE_ON,
+    TRIGGER_EPS, TRIGGER_REF_H,
+)
+
 DIGITS, TITLE, END, OTHER = 'digits', 'title', 'end', 'other'
 
 # Серый фрагмент заголовка «ИГРА В ЯЩИКИ» (115x24 px на кадре 1440x810).
 _PANEL_TPL = np.frombuffer(zlib.decompress(base64.b64decode(
     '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'
-)), dtype=np.uint8).reshape(24, 115).astype(np.float32)
+)), dtype=np.uint8).reshape(PANEL_TPL_H, PANEL_TPL_W).astype(np.float32)
 # Шаблоны заголовка на масштабах 0.90..1.10 (шаг 0.025): цифровой зум/масштаб HUD
 # ±10% больше не роняет обнаружение панели. Ресайз делается один раз при импорте;
 # порядок — от 1.0 к краям, чтобы обычный кадр подтверждался одним сравнением.
-_PANEL_SCALES = (0.90, 0.925, 0.95, 0.975, 1.0, 1.025, 1.05, 1.075, 1.10)
+_PANEL_SCALES = PANEL_SCALES
 _SCALE_ORDER = sorted(_PANEL_SCALES, key=lambda sc: (abs(sc - 1.0), sc))
 
 
@@ -48,19 +62,19 @@ _TPL_SCALES = _scaled_templates(_PANEL_TPL)
 # x 45..179, y 58..81 в ROI 280x220; текст в строках 6..15, как у русского эталона).
 _PANEL_EN_TPL = np.frombuffer(zlib.decompress(base64.b64decode(
     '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'
-)), dtype=np.uint8).reshape(24, 135).astype(np.float32)
+)), dtype=np.uint8).reshape(PANEL_TPL_H, PANEL_EN_TPL_W).astype(np.float32)
 _EN_TPL_SCALES = _scaled_templates(_PANEL_EN_TPL)
-PANEL_MIN = 0.70          # порог строгой оценки заголовка (чужие заголовки и фон ниже)
-_TITLE_BAND_H = 128       # заголовок при ±10% зуме остаётся в верхних 128 строках ROI 280x220
-_EARLY_EXIT = 0.85        # уверенное совпадение: остальные масштабы можно не проверять
-_TEXT_TH = 80.0           # «светлый текст»: фон ленты < 62, штрихи букв > 100
-_TEXT_SPLIT = 56          # с этой колонки эталона начинается слово «ЯЩИКИ» (после «ИГРА В»)
-_TEXT_TH_EN = 70.0        # у английской ленты после масштабирования штрихи чуть тусклее
-_EN_SPLIT = 70            # с этой колонки английского эталона начинается слово «SHUFFLE»
+# PANEL_MIN импортирован из constants.py (порог строгой оценки заголовка).
+_TITLE_BAND_H = TITLE_BAND_H   # заголовок при ±10% зуме остаётся в верхних 128 строках ROI
+_EARLY_EXIT = EARLY_EXIT       # уверенное совпадение: остальные масштабы можно не проверять
+_TEXT_TH = TEXT_TH             # «светлый текст»: фон ленты < 62, штрихи букв > 100
+_TEXT_SPLIT = TEXT_SPLIT       # с этой колонки эталона начинается слово «ЯЩИКИ»
+_TEXT_TH_EN = TEXT_TH_EN       # у английской ленты штрихи чуть тусклее
+_EN_SPLIT = EN_SPLIT           # с этой колонки английского эталона начинается слово «SHUFFLE»
 
 
 def _scale(frame):
-    return frame.shape[0] / 810.0
+    return frame.shape[0] / TRIGGER_REF_H
 
 
 def _dice(a, b) -> float:
@@ -74,11 +88,12 @@ def _dice(a, b) -> float:
 def _roi_gray(frame):
     """Левый верхний угол кадра (ROI 280x220 в координатах 1440x810), серый float32."""
     s = _scale(frame)
-    roi = frame[int(40 * s):int(260 * s), 0:int(280 * s)]
-    if roi.shape[0] < 30 or roi.shape[1] < 120:
+    roi = frame[int(PANEL_ROI_Y0 * s):int(PANEL_ROI_Y1 * s), PANEL_ROI_X0:int(PANEL_ROI_X1 * s)]
+    if roi.shape[0] < PANEL_ROI_MIN_H or roi.shape[1] < PANEL_ROI_MIN_W:
         return None
     g = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    return cv2.resize(g, (280, 220), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return cv2.resize(g, (PANEL_ROI_X1 - PANEL_ROI_X0, PANEL_ROI_Y1 - PANEL_ROI_Y0),
+                      interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
 def _strict_score(gb, t, loc, th, parts, corr) -> float:
@@ -146,24 +161,25 @@ def panel_score(frame) -> float:
 
 
 def panel_visible(frame) -> bool:
+    """True, если заголовок панели мини-игры подтверждён (оценка >= PANEL_MIN)."""
     return panel_score(frame) >= PANEL_MIN
 
 
-_TIMER_INV_SCALES = (0.975, 0.95, 0.925, 0.90)  # компенсация зума <1 вокруг центра кадра
+_TIMER_INV_SCALES = TIMER_INV_SCALES  # компенсация зума <1 вокруг центра кадра
 
 
 def _timer_features_roi(roi):
     """Признаки таблички по ROI 128x44 (BGR): подпись, ширина, фон, группы знаков."""
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    m = (hsv[:, :, 2] > 150) & (hsv[:, :, 1] < 120)
+    m = (hsv[:, :, 2] > TIMER_MAIN_V_MIN) & (hsv[:, :, 1] < TIMER_MAIN_S_MAX)
     # мелкая подпись тонкая: после масштабирования тускнеет, порог ниже
-    label = float(((hsv[2:12, 40:88, 2] > 100) & (hsv[2:12, 40:88, 1] < 120)).mean())
+    label = float(((hsv[2:12, 40:88, 2] > TIMER_LABEL_V_MIN) & (hsv[2:12, 40:88, 1] < TIMER_LABEL_S_MAX)).mean())
     cols_on = m[14:39, 10:118].sum(0) >= 2
     cols = np.flatnonzero(cols_on)
     extent = int(cols[-1] - cols[0]) if len(cols) else 0
     # цифры «0:45» дают 3–4 группы знаков, слова «Escape!» — 6–7, «Спасайтесь!» — 11
     glyphs = int(cols_on[0] + (cols_on[1:] & ~cols_on[:-1]).sum()) if cols_on.size else 0
-    dark = float((hsv[14:39, 22:106, 2] < 45).mean())
+    dark = float((hsv[14:39, 22:106, 2] < TIMER_DARK_V_MAX).mean())
     return label, extent, dark, glyphs
 
 
@@ -175,17 +191,17 @@ def _timer_scaled_roi(frame, zoom):
     """
     h, w = frame.shape[:2]
     s = _scale(frame)
-    x0, x1 = int(round(w / 2 - 64 * s)), int(round(w / 2 + 64 * s))
+    x0, x1 = int(round(w / 2 - TIMER_ROI_HALF_W * s)), int(round(w / 2 + TIMER_ROI_HALF_W * s))
     x0, x1 = max(0, x0), min(w, x1)
-    y0, y1 = 0, max(1, int(round(44 * s)))
-    sx = max(1, x1 - x0) / 128.0
-    sy = max(1, y1 - y0) / 44.0
+    y0, y1 = 0, max(1, int(round(TIMER_ROI_H * s)))
+    sx = max(1, x1 - x0) / TIMER_ROI_W
+    sy = max(1, y1 - y0) / TIMER_ROI_H
     cx, cy = w / 2.0, h / 2.0
     m = np.float32([
         [zoom * sx, 0.0, cx + zoom * (x0 + 0.5 * sx - 0.5 - cx)],
         [0.0, zoom * sy, cy + zoom * (y0 + 0.5 * sy - 0.5 - cy)],
     ])
-    return cv2.warpAffine(frame, m, (128, 44),
+    return cv2.warpAffine(frame, m, (TIMER_ROI_W, TIMER_ROI_H),
                           flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                           borderMode=cv2.BORDER_REPLICATE)
 
@@ -196,11 +212,14 @@ def _timer_state_of(label, extent, dark, glyphs) -> str:
     # отличаем от цифр по числу групп знаков: у цифр 3–4, у слова 6–7.
     # Белый курсор мыши поверх цифр «0:40» даёт лишнюю группу знаков (5) и
     # ширину 62–75 — это НЕ конец игры, поэтому порог glyphs >= 6.
-    if label >= 0.15 and 46 <= extent <= 118 and dark >= 0.35 and glyphs >= 6:
+    if (label >= TIMER_LABEL_ON and TIMER_END_EXTENT[0] <= extent <= TIMER_END_EXTENT[1]
+            and dark >= TIMER_END_DARK and glyphs >= TIMER_END_GLYPHS):
         return END
-    if label >= 0.15 and 20 <= extent <= 62 and dark >= 0.45:
+    if (label >= TIMER_LABEL_ON and TIMER_DIGITS_EXTENT[0] <= extent <= TIMER_DIGITS_EXTENT[1]
+            and dark >= TIMER_DIGITS_DARK):
         return DIGITS
-    if label <= 0.04 and 72 <= extent <= 108 and dark >= 0.55:
+    if (label <= TIMER_TITLE_LABEL_MAX and TIMER_TITLE_EXTENT[0] <= extent <= TIMER_TITLE_EXTENT[1]
+            and dark >= TIMER_TITLE_DARK):
         return TITLE
     return OTHER
 
@@ -210,17 +229,17 @@ def timer_features(frame):
     фона, число раздельных групп знаков в основной строке)."""
     h, w = frame.shape[:2]
     s = _scale(frame)
-    x0, x1 = int(round(w / 2 - 64 * s)), int(round(w / 2 + 64 * s))
-    roi = frame[0:max(1, int(round(44 * s))), max(0, x0):min(w, x1)]
+    x0, x1 = int(round(w / 2 - TIMER_ROI_HALF_W * s)), int(round(w / 2 + TIMER_ROI_HALF_W * s))
+    roi = frame[0:max(1, int(round(TIMER_ROI_H * s))), max(0, x0):min(w, x1)]
     if roi.size == 0:
         return 0.0, 0, 0.0, 0
-    roi = cv2.resize(roi, (128, 44), interpolation=cv2.INTER_AREA)
+    roi = cv2.resize(roi, (TIMER_ROI_W, TIMER_ROI_H), interpolation=cv2.INTER_AREA)
     feat = _timer_features_roi(roi)
     if _timer_state_of(*feat) != OTHER:
         return feat
     # Если в обычном окне пусто и темно, а верхняя табличка сдвинута/уменьшена
     # цифровым зумом (0.90..1.0), пробуем выровнять ROI обратным масштабом.
-    if feat[0] == 0.0 and feat[1] == 0 and feat[3] == 0 and feat[2] >= 0.80:
+    if feat[0] == 0.0 and feat[1] == 0 and feat[3] == 0 and feat[2] >= TIMER_FALLBACK_DARK:
         for zoom in _TIMER_INV_SCALES:
             cand = _timer_features_roi(_timer_scaled_roi(frame, zoom))
             if _timer_state_of(*cand) != OTHER:
@@ -229,14 +248,14 @@ def timer_features(frame):
 
 
 def timer_state(frame) -> str:
+    """Состояние таблички таймера: DIGITS | TITLE | END | OTHER."""
     return _timer_state_of(*timer_features(frame))
 
 
 # ----------------------------------------------------------------------
 IDLE, ARMED, GAME = 'idle', 'armed', 'game'
 STAGE_RU = {IDLE: 'ожидание мини-игры', ARMED: 'мини-игра найдена — жду начала', GAME: 'игра идёт'}
-# Пауза после ложного старта перед правом на новый старт (сек).
-RETRY_COOLDOWN_S = 6.0
+# Пауза после ложного старта перед правом на новый старт (сек); RETRY_COOLDOWN_S из constants.
 
 
 class GameTrigger:
@@ -260,18 +279,18 @@ class GameTrigger:
     cooldown (retry_cooldown секунд от now).
     """
 
-    PANEL_EVERY_S = 0.25
+    PANEL_EVERY_S = PANEL_EVERY_S
     # 0.0 — в ARMED проверять табличку на каждом обработанном кадре. При 60 к/с
     # (ARMED fps = min(game_fps, 60)) это позволяет поймать TITLE длиной 2 кадра
     # (33 мс) двумя проверками подряд; прежние 0.06 с на 60 к/с опрашивали лишь
     # каждый ~4-й кадр (TITLE в 2–3 кадра проскакивал между опросами).
-    TIMER_EVERY_S = 0.0
-    _EPS = 1e-6             # допуск на погрешность float при сравнении времени
-    PANEL_ON = 2            # столько проверок подряд с панелью → ARMED
-    PANEL_GONE_S = 8.0      # панели нет столько → обратно в IDLE
-    DIGITS_MIN = 2          # цифры видели хотя бы столько раз…
-    DIGITS_RECENT_S = 3.0   # …и последний раз не раньше чем столько назад
-    TITLE_ON = 2            # надпись подряд столько проверок → старт
+    TIMER_EVERY_S = TIMER_EVERY_S
+    _EPS = TRIGGER_EPS      # допуск на погрешность float при сравнении времени
+    PANEL_ON = PANEL_ON     # столько проверок подряд с панелью → ARMED
+    PANEL_GONE_S = PANEL_GONE_S   # панели нет столько → обратно в IDLE
+    DIGITS_MIN = DIGITS_MIN        # цифры видели хотя бы столько раз…
+    DIGITS_RECENT_S = DIGITS_RECENT_S  # …и последний раз не раньше чем столько назад
+    TITLE_ON = TITLE_ON            # надпись подряд столько проверок → старт
 
     def __init__(self):
         self.reset()
@@ -311,6 +330,7 @@ class GameTrigger:
         return self.stage == ARMED and t - self._timer_at >= self.TIMER_EVERY_S - self._EPS
 
     def update(self, frame, t):
+        """Обработать кадр в момент t; вернуть 'armed' | 'idle' | 'start' | None."""
         ev = None
         self._last_t = t
         panel_checked = False           # self.panel снят с этого же кадра

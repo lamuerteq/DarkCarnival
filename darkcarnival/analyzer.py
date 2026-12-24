@@ -25,6 +25,7 @@ GT_CODE = {'B': BIG, 'H': HEART, 'S': 'other', 'T': 'other'}
 
 
 def iter_video(path, step=1):
+    """Итератор (t, кадр BGR) из видеофайла; step — брать каждый N-й кадр."""
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         raise RuntimeError(f'не открывается видео: {path}')
@@ -106,6 +107,7 @@ def compare_gt(sess, gt):
 # ---------------------------------------------------------------- картинка
 
 def draw_markers(img, grid, labels, picks, opened=()):
+    """Нарисовать на кадре метки лута, выбор и открытые слоты."""
     for k, (x, y) in enumerate(grid.slots):
         lab = labels[k]
         r = int(max(10, 0.8 * grid.side[k]))
@@ -125,6 +127,7 @@ def draw_markers(img, grid, labels, picks, opened=()):
 
 
 def grid_panel(labels, picks, title, gt=None, cw=86, ch=58):
+    """Собрать панель-сетку 4x6 с метками (и X при расхождении с gt)."""
     img = np.full((ch * 4 + 34, cw * COLS + 8, 3), (20, 17, 13), np.uint8)
     cv2.putText(img, title, (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (230, 230, 230), 1, cv2.LINE_AA)
     for k in range(N_SLOTS):
@@ -144,6 +147,7 @@ def grid_panel(labels, picks, title, gt=None, cw=86, ch=58):
 
 
 def report_image(path_out, sess, snap, res_final, cmp=None, title=''):
+    """Сохранить PNG-отчёт: кадр с метками, панели reveal/итог и лог волн."""
     grid = sess.grid
     base = snap if snap is not None else np.zeros((grid.h, grid.w, 3), np.uint8)
     img = base.copy()
@@ -180,6 +184,7 @@ def report_image(path_out, sess, snap, res_final, cmp=None, title=''):
 # ---------------------------------------------------------------- CLI
 
 def analyze(path, base_dir, gt_path=None, out_dir=None, step=1, quiet=False):
+    """Прогнать запись через Watcher/Session, сверить с gt и сохранить отчёт."""
     cfg = cfgmod.load(base_dir)
     t0 = time.perf_counter()
     sess, snap, snap_res, res = run(path, cfg, step)
@@ -221,6 +226,7 @@ def analyze(path, base_dir, gt_path=None, out_dir=None, step=1, quiet=False):
 
 
 def main(argv=None):
+    """CLI-точка входа анализатора видео."""
     ap = argparse.ArgumentParser(prog='python -m darkcarnival.analyzer')
     ap.add_argument('video')
     ap.add_argument('--gt')

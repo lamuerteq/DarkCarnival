@@ -22,8 +22,29 @@ import numpy as np
 from . import vision
 from . import calibration
 from .vision import N_SLOTS, BIG, HEART, UNKNOWN, Grid, Evidence, LootAccumulator
-from .shuffle import BurstDecoder, EMPTY_OCC, START_EMPTY
+from .shuffle import BurstDecoder
 from .trigger import DIGITS, TITLE
+from .constants import (
+    ALL_OPEN_HOLD_S, ALL_OPEN_MIN, AUTO_DROP_LIDS_S, AUTO_DROP_LOOT_LOW,
+    AUTO_DROP_LOW_S, AUTO_FAIL_LOOT, AUTO_FAIL_S, AUTO_FIELD_TIMEOUT_S,
+    AUTO_GRID_CHANGE_PX, AUTO_LATE_CONF, AUTO_LATE_LOCK_S, AUTO_LID_EVERY_S,
+    AUTO_LID_MIN_SIDE, AUTO_MAX_REVEAL_LOCKS, AUTO_PROBE_DELAY_S,
+    AUTO_REFINE_WINDOW_S, AUTO_REVEAL_MIN_SAMPLES, CAMERA_MOTION_MIN_H,
+    CAMERA_MOTION_W, CAMERA_STILL_PX, CAMERA_STILL_RESP, CAMERA_STILL_S,
+    CRATES_DROP, CRATES_FEW, DROP_ABORT_S, DROP_SETTLE_S, EMPTY_OCC,
+    GAME_OVER_CRATES, GAME_OVER_S, HISTORY_KEEP_S, LID_S_MAX, LID_V_MAX,
+    LID_V_MIN, LOOT_EVERY_S, LOW_CONF, NO_REVEAL_S, OPEN_BACK_L55,
+    OPEN_BACK_OCC, OPEN_BLACK_L55, OPEN_BLACK_MV, OPEN_BLACK_OCC, OPEN_CLOSE_S,
+    OPEN_CROP_R55, OPEN_CROP_R85, OPEN_DEEP_L55, OPEN_DEEP_L85, OPEN_DEEP_OCC,
+    OPEN_DT_MAX, OPEN_FEAT_DARK_V_MAX, OPEN_FEAT_SAT_MIN, OPEN_FEAT_SAT_V_MIN,
+    OPEN_FLASH_L55, OPEN_FLASH_OCC, OPEN_FLASH_SLOTS, OPEN_HERO_DARK,
+    OPEN_HERO_DARK2, OPEN_HERO_DECAY_PER_S, OPEN_HERO_OCC, OPEN_HERO_SAT,
+    OPEN_HERO_SAT2, OPEN_HOLD_S, OPEN_OFF, OPEN_ON, OPEN_REL_DARK,
+    OPEN_REL_L55, OPEN_REL_L85, OPEN_REL_OCC, OPEN_REL_SAT, OPEN_TAU_S,
+    PREVIEW_EVERY, PREVIEW_MIN_FRAMES, REVEAL_ENTER_S, REVEAL_KEEP_MIN,
+    REVEAL_LOOT_MIN, REVEAL_LOST_S, REVEAL_MIN_FRAMES, SELECTION_DIGITS_MIN,
+    SESSION_EPS, SIGNAL_EVERY_S, START_EMPTY, WATCH_EVERY_S,
+)
 
 import cv2
 
@@ -40,70 +61,14 @@ PHASE_RU = {
     OPENING: 'открывают ящики',
 }
 
-REVEAL_LOOT_MIN = 14      # слотов с видимым лутом, чтобы начать reveal
-REVEAL_KEEP_MIN = 8       # кадр годится для замера, если лут виден хотя бы на стольких
-REVEAL_ENTER_S = 0.15
-REVEAL_LOST_S = 1.5       # столько без лута — reveal отменяется
-REVEAL_MIN_FRAMES = 8
-CRATES_FEW = 4            # «ящиков нет»
-CRATES_DROP = 12          # столько ящиков — значит упали
-DROP_SETTLE_S = 0.30      # все стоят столько — начинаем следить за волнами
-DROP_ABORT_S = 1.0        # ящики пропали во время падения — отмена
-OPEN_TAU_S = 0.35         # сглаживание «слот пуст» (старая оценка, без Evidence)
-OPEN_ON = 0.85            # сглаженная пустота выше — ящик открыт (≈0.7 с пустоты)
-OPEN_OFF = 0.10           # ниже — «открытый» снова стоит (его закрывал герой)
-# Открытие по Evidence: мало занятости + мало «крышки» в центре/кольце, а
-# цветной герой перед целым ящиком не копит пустоту.
-OPEN_HOLD_S = 0.25        # столько держится подтверждённая пустота — ящик открыт
-OPEN_CLOSE_S = 0.70       # столько открытый слот снова «стоит» — это был герой
-OPEN_BACK_OCC = 0.46      # занятость/доля крышки снова высокие — слот закрыт
-OPEN_BACK_L55 = 0.42
-OPEN_DEEP_OCC = 0.165     # центр пуст: занятость, крышка 0.55 и 0.85
-OPEN_DEEP_L55 = 0.17
-OPEN_DEEP_L85 = 0.17
-OPEN_REL_OCC = 0.25       # центр пуст, но по краю обломки/герой (l85 > 0.17)
-OPEN_REL_L55 = 0.21
-OPEN_REL_L85 = 0.18
-OPEN_REL_SAT = 0.33       # ...и в центре тёмная малокрасочная поверхность
-OPEN_REL_DARK = 0.35
-OPEN_HERO_OCC = 0.30      # цветной герой в центре слота — пустоту не копим
-OPEN_HERO_SAT = 0.36
-OPEN_HERO_DARK = 0.42
-OPEN_HERO_SAT2 = 0.42
-OPEN_HERO_DARK2 = 0.20
-OPEN_FLASH_SLOTS = 1      # столько «белых крышек»/чёрных слотов — кадр вспышки/затемнения
-OPEN_FLASH_OCC = 0.88
-OPEN_FLASH_L55 = 0.82
-OPEN_BLACK_OCC = 0.04
-OPEN_BLACK_L55 = 0.05
-OPEN_BLACK_MV = 12.0
-GAME_OVER_S = 1.5         # ящиков ≤ 2 столько — игра закончилась
-NO_REVEAL_S = 15.0        # старт по таймеру, но лута нет столько — ложный старт
-CAMERA_STILL_PX = 1.2     # сдвиг камеры между кадрами меньше — камера стоит
-CAMERA_STILL_S = 0.2
-LOOT_EVERY_S = 0.05       # как часто пересчитывать loot_metrics в IDLE/REVEAL (≈20 Гц)
-LOW_CONF = 0.6            # ниже — слот в схеме помечается «?»
-
-# Авто-калибровка поля по фазам (calibration.py). Включается ТОЛЬКО когда
-# обычная сетка из config.json не видит игру: сначала всегда обычный путь.
-AUTO_PROBE_DELAY_S = 2.5      # столько от старта игры обычная сетка пробует show первой
-AUTO_FAIL_LOOT = 4            # «лут виден» для фиксации провала обычной сетки
-AUTO_FAIL_S = 0.5             # столько подряд провал обычной сетки — можно калибровать
-AUTO_REVEAL_MIN_SAMPLES = 6   # меньше выборок показа к падению — не доверяем разметке
-AUTO_DROP_LIDS_S = 0.10       # столько подряд крышек >= CRATES_DROP — ящики упали
-AUTO_DROP_LOW_S = 0.25        # столько подряд лута < AUTO_DROP_LOOT_LOW — ящики упали
-AUTO_DROP_LOOT_LOW = 6
-AUTO_LID_MIN_SIDE = 15.0      # широкая сторона крышки для детектора поля
-AUTO_FIELD_TIMEOUT_S = 10.0   # поле не откалибровалось — откат к обычной сетке
-AUTO_GRID_CHANGE_PX = 6.0     # сдвиг устойчивой сетки поля, при котором её меняем
-AUTO_REFINE_WINDOW_S = 8.0    # уточняем сетку поля только до первой волны/окна
-AUTO_MAX_REVEAL_LOCKS = 2     # столько замков показа без падения — и хватит
-AUTO_LATE_LOCK_S = 2.5        # поле заперлось позже — ранние волны могли пройти мимо
-AUTO_LATE_CONF = 0.5          # ...тогда уверенность слотов не выше этого (< LOW_CONF)
-
+# Пороги reveal/drop/opening и авто-калибровки — из constants.py:
+# REVEAL_*, CRATES_*, DROP_*, OPEN_*, GAME_OVER_*, NO_REVEAL_S, CAMERA_*,
+# LOOT_EVERY_S, LOW_CONF, AUTO_*. Прежние имена модуля сохранены реэкспортом.
 
 @dataclass
 class Result:
+    """Снимок состояния сессии для UI, оверлея и анализатора."""
+
     t: float = 0.0
     phase: str = IDLE
     labels: list = field(default_factory=lambda: [UNKNOWN] * N_SLOTS)   # что лежит в слоте сейчас
@@ -140,6 +105,8 @@ def make_picks(labels, opened=(), n=3, conf=None):
 
 
 class Session:
+    """Машина фаз мини-игры: reveal → drop → shuffle → settled → opening."""
+
     def __init__(self, grid: Grid, cfg=None, simulate=True, log=None):
         self.cfg = cfg or {}
         self.simulate = simulate
@@ -241,7 +208,7 @@ class Session:
             self._timer_digits = 0
         elif state == DIGITS and self._timer_title:
             self._timer_digits += 1
-            if (self._timer_digits >= 2 and not self._selection_started
+            if (self._timer_digits >= SELECTION_DIGITS_MIN and not self._selection_started
                     and self.phase in (SHUFFLE, SETTLED) and self.decoder.bursts):
                 self._selection_started = True
                 self.pause('запущен таймер выбора (НАЧАЛИ)')
@@ -272,6 +239,7 @@ class Session:
             self._paused_at = None
 
     def toggle_pause(self):
+        """F8: поставить/снять паузу (при заблокированной мыши — только пауза)."""
         if self.mouse_locked or not self.paused:
             self.pause('F8')
         else:
@@ -308,6 +276,7 @@ class Session:
 
     # ------------------------------------------------------------------
     def update(self, frame: np.ndarray, t: float, tracker_state=None) -> Result:
+        """Обработать кадр в момент t; вернуть Result текущей фазы."""
         self.t = float(t)
         if self.finished:
             return self.result()
@@ -328,7 +297,7 @@ class Session:
             self._finish('таймер после разблокировки')
             return self.result()
         # Announcements are cheap; check at 5 Hz, including after automatic pause.
-        if self.decoder.bursts and not self._selection_started and self.t - self._signal_at >= 0.2:
+        if self.decoder.bursts and not self._selection_started and self.t - self._signal_at >= SIGNAL_EVERY_S:
             self._signal_at = self.t
             if vision.start_signal(frame):
                 self._selection_started = True
@@ -337,7 +306,7 @@ class Session:
         # evidence. An unexpected 8th burst resumes/replays the full decoder.
         # After selection starts, even occupancy runs only at 5 Hz.
         if self.paused and (self._selection_started or not self.has_answer or not self._recover_after_pause):
-            if self.t - self._watch_at < 0.2:
+            if self.t - self._watch_at < WATCH_EVERY_S:
                 return self.result()
             self._watch_at = self.t
         evid = Evidence(frame, self.grid)
@@ -350,7 +319,7 @@ class Session:
                     and self.phase != OPENING
                     and len(self.decoder.bursts) < self.bursts_expected()):
                 self._history.append((self.t, evid, occ))
-                while self._history and self.t - self._history[0][0] > 0.6:
+                while self._history and self.t - self._history[0][0] > HISTORY_KEEP_S:
                     self._history.popleft()
                 if int(((occ < EMPTY_OCC) & ~self.decoder.excluded).sum()) >= START_EMPTY:
                     self._say('ВНИМАНИЕ: движение после паузы — возможно, волн больше; перепроверяю ответ')
@@ -376,7 +345,7 @@ class Session:
             # Переход REVEAL→DROP идёт по счётчику ящиков (свежий каждый кадр).
             sample_due = (ph == REVEAL and self._settled and self._acc is not None
                           and self._acc.sample_due(self.t))
-            if sample_due or self.t - self._loot_at >= LOOT_EVERY_S - 1e-9:
+            if sample_due or self.t - self._loot_at >= LOOT_EVERY_S - SESSION_EPS:
                 self._loot_at = self.t
                 gold, red, blue = vision.loot_metrics(evid)
                 self.loot_seen = int(vision.loot_visible(gold, red, blue).sum())
@@ -409,7 +378,7 @@ class Session:
             if self._auto_mode == 'drop':
                 self._update_drop_auto(frame, t, tracker_state=tracker_state)
             else:
-                settled = self._timer('drop_ok', int((occ < EMPTY_OCC).sum()) <= 2)
+                settled = self._timer('drop_ok', int((occ < EMPTY_OCC).sum()) <= GAME_OVER_CRATES)
                 lost = self._timer('drop_lost', self.crates <= CRATES_FEW)
                 if settled >= DROP_SETTLE_S:
                     self.decoder.reset(self.reveal)
@@ -492,12 +461,12 @@ class Session:
         loot = self.loot_seen
         if acc is not None and loot >= REVEAL_KEEP_MIN:
             acc.feed_frame(frame, self.grid, t)
-            if acc.frames >= 3 and acc._rr % 12 == 0:
+            if acc.frames >= PREVIEW_MIN_FRAMES and acc._rr % PREVIEW_EVERY == 0:
                 self.preview = acc.classify()[0]
         low = loot < REVEAL_KEEP_MIN
         if low:
             # Лут пропал — вероятно, ящики уже падают: дешёвый детектор крышек.
-            if t - self._auto_lid_at >= 0.05 - 1e-9:
+            if t - self._auto_lid_at >= AUTO_LID_EVERY_S - SESSION_EPS:
                 self._auto_lid_at = t
                 try:
                     _xy, side, _clip = calibration.detect_lids(frame)
@@ -662,8 +631,9 @@ class Session:
             return
         x0, y0, x1, y1 = self.grid.roi
         g = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
-        k = 320.0 / max(1, x1 - x0)
-        g = cv2.resize(g, (320, max(16, int(round((y1 - y0) * k)))), interpolation=cv2.INTER_AREA).astype(np.float32)
+        k = float(CAMERA_MOTION_W) / max(1, x1 - x0)
+        g = cv2.resize(g, (CAMERA_MOTION_W, max(CAMERA_MOTION_MIN_H, int(round((y1 - y0) * k)))),
+                       interpolation=cv2.INTER_AREA).astype(np.float32)
         prev, self._prev_gray = self._prev_gray, g
         if prev is None or prev.shape != g.shape:
             self._still = self._settled
@@ -673,7 +643,7 @@ class Session:
             self._hann = cv2.createHanningWindow((g.shape[1], g.shape[0]), cv2.CV_32F)
         (dx, dy), resp = cv2.phaseCorrelate(prev, g, self._hann)
         px = float(np.hypot(dx, dy)) / k * 810.0 / max(1, self.grid.h)     # px на кадре 810p
-        still = px < CAMERA_STILL_PX and resp > 0.2
+        still = px < CAMERA_STILL_PX and resp > CAMERA_STILL_RESP
         if not still:
             self._still_since = None
         elif self._still_since is None:
@@ -689,7 +659,7 @@ class Session:
         if self.crates <= CRATES_FEW and self.loot_seen >= REVEAL_KEEP_MIN and self._still:
             self._acc.feed_frame(frame, self.grid, self.t)
             # Предварительная разметка в отдельном окне-схеме.
-            if self._acc.frames >= 3 and self._acc._rr % 12 == 0:
+            if self._acc.frames >= PREVIEW_MIN_FRAMES and self._acc._rr % PREVIEW_EVERY == 0:
                 self.preview = self._acc.classify()[0]
         if self.crates >= CRATES_DROP:
             if self._acc.frames >= LootAccumulator.MIN_SAMPLES:
@@ -773,7 +743,7 @@ class Session:
                 yb = min(max(int(round(y + r)) - y0r + 1, ya + 1), H)
                 return (slice(ya, yb), slice(xa, xb))
 
-            crops.append((sl(0.55), sl(0.85)))
+            crops.append((sl(OPEN_CROP_R55), sl(OPEN_CROP_R85)))
         self._open_crops = crops
         return crops
 
@@ -789,14 +759,14 @@ class Session:
             c = hsv[ys, xs]
             s = c[:, :, 1]
             v = c[:, :, 2]
-            l55[k] = ((s < 100) & (v > 45) & (v < 170)).mean()
-            s55[k] = ((s >= 110) & (v >= 70)).mean()
-            d55[k] = (v <= 55).mean()
+            l55[k] = ((s < LID_S_MAX) & (v > LID_V_MIN) & (v < LID_V_MAX)).mean()
+            s55[k] = ((s >= OPEN_FEAT_SAT_MIN) & (v >= OPEN_FEAT_SAT_V_MIN)).mean()
+            d55[k] = (v <= OPEN_FEAT_DARK_V_MAX).mean()
             mv55[k] = v.mean()
             c2 = hsv[ys2, xs2]
             s2 = c2[:, :, 1]
             v2 = c2[:, :, 2]
-            l85[k] = ((s2 < 100) & (v2 > 45) & (v2 < 170)).mean()
+            l85[k] = ((s2 < LID_S_MAX) & (v2 > LID_V_MIN) & (v2 < LID_V_MAX)).mean()
         return l55, l85, s55, d55, mv55
 
     def _update_openings(self, occ, evid=None):
@@ -806,7 +776,7 @@ class Session:
         # мало крышки), цветной герой перед целым ящиком пустоту не копит; открыт =
         # подтверждённая пустота держится OPEN_HOLD_S. Без Evidence (тесты/прямой
         # вызов) — прежняя оценка по одной занятости.
-        dt = min(0.5, max(0.0, self.t - self._last_t)) if self._last_t is not None else 0.0
+        dt = min(OPEN_DT_MAX, max(0.0, self.t - self._last_t)) if self._last_t is not None else 0.0
         self._last_t = self.t
         # во время волны (даже после «готово») слоты пустеют из-за обменов — это не открытия
         if (self.phase == OPENING
@@ -845,7 +815,7 @@ class Session:
                     if closed[k] or not self._open_armed[k]:
                         continue
                     if hero[k]:
-                        self._open_conf[k] = max(0.0, self._open_conf[k] - dt * 0.5)
+                        self._open_conf[k] = max(0.0, self._open_conf[k] - dt * OPEN_HERO_DECAY_PER_S)
                         continue
                     self._open_conf[k] += dt
                     if self._open_conf[k] >= OPEN_HOLD_S:
@@ -882,8 +852,8 @@ class Session:
         if self.phase in (OPENING, SETTLED) and self._unlocked_at is not None:
             # A sustained empty field or practically all crates opened. A short
             # disappearance during a shuffle cannot satisfy either condition.
-            if (self._timer('over', self.crates <= 2) >= GAME_OVER_S
-                    or self._timer('all_open', len(self.opened) >= 22) >= 0.5):
+            if (self._timer('over', self.crates <= GAME_OVER_CRATES) >= GAME_OVER_S
+                    or self._timer('all_open', len(self.opened) >= ALL_OPEN_MIN) >= ALL_OPEN_HOLD_S):
                 self._finish('ящики открыты / поле исчезло')
 
     def _answer_frozen(self):
@@ -898,15 +868,18 @@ class Session:
         self.labels = [self.reveal[c[k]] for k in range(N_SLOTS)]
 
     def bursts_expected(self):
+        """Ожидаемое число волн перемешивания из конфига (по умолчанию 7)."""
         return int(self.cfg.get('bursts_per_game', 7))
 
     def slot_conf(self):
+        """Уверенность метки каждого слота: reveal_conf * slot_conf декодера."""
         c = self.decoder.content
         sc = self.decoder.slot_conf
         return [float(self.reveal_slot_conf[c[k]] * sc[k]) for k in range(N_SLOTS)]
 
     # ------------------------------------------------------------------
     def result(self) -> Result:
+        """Собрать текущий Result для UI/оверлея/анализатора."""
         dec = self.decoder
         show = self.phase in (SETTLED, OPENING) or (self.phase == IDLE and self.has_answer)
         return Result(

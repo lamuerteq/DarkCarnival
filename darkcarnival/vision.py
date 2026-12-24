@@ -13,36 +13,62 @@ import base64
 import zlib
 from typing import Any, Mapping, Sequence
 
-COLS, ROWS = 6, 4
-N_SLOTS = COLS * ROWS
+from .constants import (
+    AGREE_LOW, ANCHOR_TOL_DOWN, ANCHOR_TOL_UP, ANCHOR_TOL_X, BAG_ANCHOR_DX,
+    BAG_ANCHOR_DY, BAG_ANCHOR_X0, BAG_ANCHOR_Y0, BIG_THRESHOLD_FALLBACK,
+    BIG_THRESHOLD_FLOOR, BIG_THRESHOLD_GAP, BIG_THRESHOLD_MIN_GAP,
+    BIG_THRESHOLD_NONE, BLUE_HI, BLUE_LO, BORDERLINE_CONF, CLEAN_DEFAULT,
+    CLEAN_DIFF_MIN, CLEAN_MEDIAN_FACTOR, CLEAN_MIN_SAMPLES, COLS, EVIDENCE_SIDE,
+    FOREIGN_BLOB_CHECKS, FOREIGN_BRIGHT_S_MIN, FOREIGN_BRIGHT_V_MIN,
+    FOREIGN_DARK_S_MAX, FOREIGN_DARK_V_MAX, FOREIGN_GREY_S_MAX,
+    FOREIGN_GREY_V_MAX, FOREIGN_GREY_V_MIN, FOREIGN_MIN_EXTENT,
+    FOREIGN_WHITE_S_MAX, FOREIGN_WHITE_V_MIN, GOLD_ASPECT_EPS, GOLD_HI,
+    GOLD_LO, GOLD_MAX_ASPECT, GOLD_MAX_H, GOLD_MAX_W, GOLD_MIN_ASPECT,
+    GOLD_RATIO_BASE, GOLD_RATIO_FLOOR, GRID_ROI_MARGIN, GRID_ROI_PAD_BOTTOM,
+    GRID_ROI_PAD_TOP, GRID_SMALL_MIN, HEART_AMB_CONF, HEART_CONF_SCALE,
+    HEART_MAX_AREA, HEART_MAX_CC, HEART_MAX_EXTENT, HEART_MIN_AREA, LID_S_MAX,
+    LID_V_MAX, LID_V_MIN, LOOT_BIG_MIN, LOOT_BIG_PROMOTE_MIN,
+    LOOT_FINALIZE_MAX_STALENESS, LOOT_MAX_SAMPLES, LOOT_MIN_SAMPLES,
+    LOOT_SAMPLE_EVERY_S, LOOT_VISIBLE_BLUE, LOOT_VISIBLE_GOLD,
+    LOOT_VISIBLE_RED, LOOT_WIN_DOWN_FRAC, LOOT_WIN_MIN_PX, LOOT_WIN_UP_FRAC,
+    LOOT_WIN_X_FRAC, N_SLOTS, NSAMP_FULL_FRAMES, OCCLUDED_CONF,
+    OCCUPANCY_HALF_FACTOR, PATCH_H, PATCH_SIDE, PATCH_W, RED_HI1, RED_HI2,
+    RED_LO1, RED_LO2, REF_CORNERS, REF_H, REF_ROW_SIDE, REF_ROW_STEP, REF_W,
+    ROWS, SAMPLE_DUE_FACTOR, SCORE_FULL_WEIGHT, SCORE_OCCLUDED_FACTOR,
+    SCORE_SUPPORT_WEIGHT, SNAP_AREA_MAX, SNAP_AREA_MIN, SNAP_DIST_FACTOR,
+    SNAP_MIN_PX, SNAP_R_FACTOR, SNAP_R_MIN, START_EN_TPL_W, START_ROI_H,
+    START_ROI_W, START_ROI_X0, START_ROI_X1, START_ROI_Y0, START_ROI_Y1,
+    START_SIGNAL_MIN, START_TPL_H, START_TPL_W, START_WHITE_S_MAX,
+    START_WHITE_V_MIN, SUPPORT_EPS, VIS_BASE, VIS_CLEAN,
+    WINDOW_GOLD_MIN_SAMPLES, WINDOW_GOLD_PARTS, WINDOW_GOLD_RANK,
+)
 
 # Small binary glyph template of the game's Russian «НАЧАЛИ», not a screenshot.
 # Match only the announcement area, after at least one decoded shuffle burst.
 _START_GLYPHS = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(
     'eJyVkDFqAzEQRf9EkGkWbetCaK/gdDIx5Cp7BFVhDYGMceFrjUnhLmeYLl3YKpWxMpu4D5lCQmL+nz8P+LtoOe5ujx5bTEFmMgztoBHGwlIzMqjNE2mC0RxJWFFyRAmS8ES6xgUc9sqoQaKVezwKrBayiErvDOWCFBkv5KYPais6w/ttkOI/qxRQRowl8cwodDjIGCM6t/z0CKi1dHRSEqs7HZp1zEcpCesUcwntEsRe5+iTw/58XCLUyF+kbl03tkTIpNDKWEeekg90DVZ98030GpYIrUkI7eqaQbzPvSvG6noOtlBgMLqElGG/FMxBvEk4SvqhkAv8NmzsRuEM0j7B1562sIydItEH8Iyendm/6xsMEGxE'
-)), dtype=np.uint8))[:28 * 131].reshape(28, 131).astype(np.float32)
+)), dtype=np.uint8))[:START_TPL_H * START_TPL_W].reshape(START_TPL_H, START_TPL_W).astype(np.float32)
 
 # English UI «BEGIN» in the same announcement area (28x90 binary glyphs,
 # extracted from the 1440x810 frame at 27.5 s of 2026-12-22 18-09-29.mp4
 # after the identical ROI resize/white mask). Same packing as _START_GLYPHS.
 _EN_START_GLYPHS = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(
     'eNqFjzFuw1AIhv8npHqDNUOUXIOhUq7SI2S0FCkm4gC5UAdL3nsGLA9Z3+jByitp56oMDPDBB8DfET95GIeV2m0JVNnkSS36Hu90dy91xwJGRPZAHmSqCs3JFcHM2AN6gpK7dQBzMOZILOHPhKu+HPGwkFW2nNMsUSq4ezIfGI+xTdbcfTLtE9ZU1WDhlOxUD0q3yRhvzPSFOEcZS6oupnvFGR8Raew4T0y4rJRraHzddcUSS73K5CY21NMmbZ6j1GOVht8H8W98A51rYWo='
-)), dtype=np.uint8))[:28 * 90].reshape(28, 90).astype(np.float32)
+)), dtype=np.uint8))[:START_TPL_H * START_EN_TPL_W].reshape(START_TPL_H, START_EN_TPL_W).astype(np.float32)
 
 _START_TEMPLATES = (_START_GLYPHS, _EN_START_GLYPHS)
-START_SIGNAL_MIN = 0.68
 
 
 def start_signal_score(frame: np.ndarray) -> float:
     """Best template-match score of «НАЧАЛИ» / «BEGIN» in the announcement ROI."""
     h, w = frame.shape[:2]
-    roi = frame[int(130 * h / 810):int(195 * h / 810),
-                int(600 * w / 1440):int(845 * w / 1440)]
+    roi = frame[int(START_ROI_Y0 * h / REF_H):int(START_ROI_Y1 * h / REF_H),
+                int(START_ROI_X0 * w / REF_W):int(START_ROI_X1 * w / REF_W)]
     if roi.size == 0:
         return 0.0
-    roi = cv2.resize(roi, (245, 65), interpolation=cv2.INTER_AREA)
+    roi = cv2.resize(roi, (START_ROI_W, START_ROI_H), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    mask = ((hsv[:, :, 1] < 85) & (hsv[:, :, 2] > 145)).astype(np.float32)
+    mask = ((hsv[:, :, 1] < START_WHITE_S_MAX) & (hsv[:, :, 2] > START_WHITE_V_MIN)).astype(np.float32)
     best = 0.0
     for tpl in _START_TEMPLATES:
         score = cv2.matchTemplate(mask, tpl, cv2.TM_CCOEFF_NORMED)
@@ -54,27 +80,16 @@ def start_signal(frame: np.ndarray) -> bool:
     """Recognise «НАЧАЛИ» (RU) or «BEGIN» (EN) without OCR (16:9 UI scale)."""
     return bool(start_signal_score(frame) > START_SIGNAL_MIN)
 
-# Эталон: запись 1440x810 (16:9), камера мини-игры. Центры крышек 4 угловых ящиков.
-REF_W, REF_H = 1440, 810
-REF_CORNERS = [(408.0, 101.0), (1035.0, 103.0), (271.0, 440.0), (1170.0, 438.0)]
-# Размер крышки ящика по рядам (px на эталоне) и шаг между слотами в ряду.
-REF_ROW_SIDE = np.array([24.9, 28.8, 35.9, 47.7])
-REF_ROW_STEP = np.array([125.4, 139.4, 157.2, 179.8])
-
-# Маска крышки ящика: серо-розовая, малонасыщенная, средней яркости.
-LID_S_MAX = 100
-LID_V_MIN, LID_V_MAX = 45, 170
+# Эталон, параметры крышки и пороги HSV — из constants.py (REF_W, REF_H,
+# REF_CORNERS, REF_ROW_SIDE, REF_ROW_STEP, LID_S_MAX, LID_V_MIN, LID_V_MAX,
+# EVIDENCE_SIDE, GOLD_LO/HI, RED_LO1/HI1, RED_LO2/HI2, BLUE_LO/HI).
 # cv2.inRange по HSV (8-бит: H 0..179, S/V 0..255): S < 100, 45 < V < 170.
 _LID_LO = (0, 0, LID_V_MIN + 1)
 _LID_HI = (179, LID_S_MAX - 1, LID_V_MAX - 1)
-# Целевой размер крышки верхнего ряда на уменьшенной карте (px).
-EVIDENCE_SIDE = 12.5
-
-# Пороги цветовых масок лута (HSV, как в loot_metrics/patch_metrics).
-_GOLD_LO, _GOLD_HI = (10, 90, 105), (34, 255, 255)
-_RED_LO1, _RED_HI1 = (0, 140, 110), (7, 255, 255)
-_RED_LO2, _RED_HI2 = (172, 140, 110), (179, 255, 255)
-_BLUE_LO, _BLUE_HI = (90, 90, 80), (130, 255, 255)
+_GOLD_LO, _GOLD_HI = GOLD_LO, GOLD_HI
+_RED_LO1, _RED_HI1 = RED_LO1, RED_HI1
+_RED_LO2, _RED_HI2 = RED_LO2, RED_HI2
+_BLUE_LO, _BLUE_HI = BLUE_LO, BLUE_HI
 
 _CC_ALGO = getattr(cv2, 'connectedComponentsWithStatsWithAlgorithm', None)
 _CCL_FAST = getattr(cv2, 'CCL_SPAGHETTI', None)
@@ -91,6 +106,7 @@ def _cc_with_stats(mask: np.ndarray) -> tuple[int, np.ndarray, np.ndarray, np.nd
 
 
 def grid_homography(corners: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+    """Гомография единичного квадрата [0,1]^2 на 4 угла сетки (TL, TR, BL, BR)."""
     src = np.float32([[0, 0], [1, 0], [0, 1], [1, 1]])
     return cv2.getPerspectiveTransform(src, np.float32(corners))
 
@@ -128,18 +144,19 @@ class Grid:
         self.row_side = REF_ROW_SIDE * step / REF_ROW_STEP
         self.side = self.row_side[rows]                           # размер крышки у каждого слота
         # область поля (с запасом) — всё зрение работает только в ней
-        m = 0.12
+        m = GRID_ROI_MARGIN
         quad = np.array([_apply(H, u, v) for u, v in ((-m, -m), (1 + m, -m), (1 + m, 1 + m), (-m, 1 + m))])
-        x0, y0 = np.floor(quad.min(0) - [0, 1.2 * self.row_side[0]]).astype(int)
-        x1, y1 = np.ceil(quad.max(0) + [0, 2.0 * self.row_side[-1]]).astype(int)
+        x0, y0 = np.floor(quad.min(0) - [0, GRID_ROI_PAD_TOP * self.row_side[0]]).astype(int)
+        x1, y1 = np.ceil(quad.max(0) + [0, GRID_ROI_PAD_BOTTOM * self.row_side[-1]]).astype(int)
         self.roi = (max(0, x0), max(0, y0), min(self.w, x1), min(self.h, y1))
         self.k = min(1.0, EVIDENCE_SIDE / float(self.row_side[0]))   # масштаб карты улик
         rx0, ry0, rx1, ry1 = self.roi
-        self.small_w = max(8, int(round((rx1 - rx0) * self.k)))
-        self.small_h = max(8, int(round((ry1 - ry0) * self.k)))
+        self.small_w = max(GRID_SMALL_MIN, int(round((rx1 - rx0) * self.k)))
+        self.small_h = max(GRID_SMALL_MIN, int(round((ry1 - ry0) * self.k)))
 
     # ---- перевод координат в уменьшенную карту
     def to_small(self, pts: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
+        """Перевести точки кадра в координаты уменьшенной карты улик."""
         pts = np.asarray(pts, dtype=np.float64)
         return (pts - [self.roi[0], self.roi[1]]) * self.k
 
@@ -150,6 +167,7 @@ class Grid:
 
     @staticmethod
     def from_config(cfg: Mapping[str, Any], frame_w: int, frame_h: int) -> Grid:
+        """Построить Grid по углам из конфига (или эталонным), масштабируя под кадр."""
         cw = float(cfg.get('client_w') or REF_W)
         ch = float(cfg.get('client_h') or REF_H)
         sx, sy = frame_w / cw, frame_h / ch
@@ -211,7 +229,7 @@ class Evidence:
     def occupancy(self) -> np.ndarray:
         """Доля крышки в центре каждого слота (ящик стоит ≈ 0.6-1, пусто ≈ 0-0.2)."""
         g = self.grid
-        return self.box_mean(g.to_small(g.slots), 0.34 * g.side * g.k)
+        return self.box_mean(g.to_small(g.slots), OCCUPANCY_HALF_FACTOR * g.side * g.k)
 
 
 # ---------------------------------------------------------------- лут
@@ -238,9 +256,9 @@ class _LootLayout:
                 x, y = grid.slots[k]
                 sd = grid.side[k]
                 # те же границы окон, что и в исходном loot_metrics
-                xa = int(max(0, x - 1.3 * sd - x0r)); xb = int(min(Wr, x + 1.3 * sd - x0r))
-                ya = int(max(0, y - 0.6 * sd - y0r)); yb = int(min(Hr, y + 1.8 * sd - y0r))
-                if xb - xa < 4 or yb - ya < 4:
+                xa = int(max(0, x - LOOT_WIN_X_FRAC * sd - x0r)); xb = int(min(Wr, x + LOOT_WIN_X_FRAC * sd - x0r))
+                ya = int(max(0, y - LOOT_WIN_UP_FRAC * sd - y0r)); yb = int(min(Hr, y + LOOT_WIN_DOWN_FRAC * sd - y0r))
+                if xb - xa < LOOT_WIN_MIN_PX or yb - ya < LOOT_WIN_MIN_PX:
                     continue
                 row.append((k, xa, xb, ya, yb, 1.0 / (float(sd) * float(sd))))
             rows.append(row)
@@ -293,9 +311,9 @@ def _loot_metrics_slow(evid: Evidence) -> tuple[np.ndarray, np.ndarray, np.ndarr
     blue = np.zeros(N_SLOTS)
     for k, (x, y) in enumerate(g.slots):
         sd = g.side[k]
-        xa = int(max(0, x - 1.3 * sd - x0r)); xb = int(min(W, x + 1.3 * sd - x0r))
-        ya = int(max(0, y - 0.6 * sd - y0r)); yb = int(min(H, y + 1.8 * sd - y0r))
-        if xb - xa < 4 or yb - ya < 4:
+        xa = int(max(0, x - LOOT_WIN_X_FRAC * sd - x0r)); xb = int(min(W, x + LOOT_WIN_X_FRAC * sd - x0r))
+        ya = int(max(0, y - LOOT_WIN_UP_FRAC * sd - y0r)); yb = int(min(H, y + LOOT_WIN_DOWN_FRAC * sd - y0r))
+        if xb - xa < LOOT_WIN_MIN_PX or yb - ya < LOOT_WIN_MIN_PX:
             continue
         h, s, v = cv2.split(hsv[ya:yb, xa:xb])
         gm = ((h >= 10) & (h <= 34) & (s >= 90) & (v >= 105)).astype(np.uint8)
@@ -368,7 +386,9 @@ def loot_metrics(evid: Evidence) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def loot_visible(gold: np.ndarray, red: np.ndarray, blue: np.ndarray) -> np.ndarray:
-    return (gold > 0.03) | (red > 0.10) | (blue > 0.05)
+    """Булева маска слотов, где виден хотя бы один вид лута (gold/red/blue)."""
+    return ((gold > LOOT_VISIBLE_GOLD) | (red > LOOT_VISIBLE_RED)
+            | (blue > LOOT_VISIBLE_BLUE))
 
 
 # итоговые метки
@@ -382,43 +402,29 @@ LOOT_RU = {BIG: 'МЕШОК 500', HEART: 'СЕРДЦЕ', OTHER: '—', UNKNOWN: 
 
 # Окно лута у пьедестала, приведённое к одному размеру для всех рядов:
 # x = центр ± 1.3·side, y = центр − 0.6·side … + 1.8·side.
-PATCH_W, PATCH_H = 64, 60
-PATCH_SIDE = PATCH_W / 2.6
-GOLD_MAX_W = 0.40       # куча золота не шире/не выше этих долей окна
-GOLD_MAX_H = 0.29
+# PATCH_W, PATCH_H, PATCH_SIDE, GOLD_MAX_W, GOLD_MAX_H — из constants.py.
 # Допуск привязки кучи к месту мешка (доли окна). По вертикали вниз он больше:
 # лут на пьедесталах рисуется ниже центров крышек сетки (и камера/раскладка
 # могут сдвигать его ещё), поэтому жёсткий допуск 0.11 терял край кучи.
 # Вверх/в стороны допуск умеренный, чтобы не ловить жёлтые части героев.
-ANCHOR_TOL_X = 0.20
-ANCHOR_TOL_UP = 0.18
-ANCHOR_TOL_DOWN = 0.26
+# ANCHOR_TOL_X, ANCHOR_TOL_UP, ANCHOR_TOL_DOWN — из constants.py.
 ANCHOR_TOL = ANCHOR_TOL_X     # прежнее имя (горизонтальный допуск)
 
 # Геометрия окна в единицах стороны крышки (side): ширина окна 2.6·side,
-# поэтому side = PATCH_W / 2.6 пикселей патча.
-_PATCH_SIDE_PX = PATCH_W / 2.6
+# поэтому side = PATCH_W / 2.6 = PATCH_SIDE пикселей патча.
+_PATCH_SIDE_PX = PATCH_SIDE
 _PATCH_AREA_S2 = _PATCH_SIDE_PX * _PATCH_SIDE_PX
 
 # Сердце — компактное красное пятно (на эталонах 0.39-0.85 side², bbox ≤ 1.8 side).
 # Крупные красные блобы-окклюдеры/эффекты (2.3-4.6 side²) сердцем не считаются.
-HEART_MIN_AREA = 0.15
-HEART_MAX_AREA = 1.4       # потолок суммарной красной площади, side²
-HEART_MAX_CC = 1.3         # потолок крупнейшей красной компоненты, side²
-HEART_MAX_EXTENT = 2.0     # потолок стороны bbox красного пятна, side
+# HEART_MIN_AREA, HEART_MAX_AREA, HEART_MAX_CC, HEART_MAX_EXTENT — из constants.py.
 
 # Инородный окклюдер поверх слота: большой однотонный блоб чужого цвета
 # (палитра эффектов: яркие красный/синий/зелёный/жёлтый/пурпурный, белый,
 # серый, тёмно-серый). Пороги — площадь крупнейшей компоненты в side².
 # На чистых кадрах всех эталонных записей максимумы: яркий насыщенный 1.27,
 # белый 0.06, серый 0.38, тёмный нейтральный 0.81 side² — запас ≥ 1.8x.
-OCCLUDED_CONF = 0.3
-FOREIGN_BLOB_CHECKS = (
-    (1.8, 0.4),    # (S >= 80, V >= 80) — яркий насыщенный цвет
-    (0.6, 0.4),    # (S < 60, V >= 150) — белый
-    (0.9, 0.4),    # (S < 65, 60 <= V < 170) — серый
-    (1.5, 0.4),    # (S < 70, V < 100) — тёмный нейтральный (не зелёный фон)
-)
+# OCCLUDED_CONF и FOREIGN_BLOB_CHECKS — из constants.py.
 
 
 def _largest_cc_norm(mask: np.ndarray) -> tuple[float, float, float, float]:
@@ -441,14 +447,14 @@ def _foreign_occluded_hsv(hsv: np.ndarray) -> bool:
     """Слот закрыт крупным инородным (не лут) однотонным блобом-окклюдером."""
     s, v = hsv[:, :, 1], hsv[:, :, 2]
     masks = (
-        (s >= 80) & (v >= 80),
-        (s < 60) & (v >= 150),
-        (s < 65) & (v >= 60) & (v < 170),
-        (s < 70) & (v < 100),
+        (s >= FOREIGN_BRIGHT_S_MIN) & (v >= FOREIGN_BRIGHT_V_MIN),
+        (s < FOREIGN_WHITE_S_MAX) & (v >= FOREIGN_WHITE_V_MIN),
+        (s < FOREIGN_GREY_S_MAX) & (v >= FOREIGN_GREY_V_MIN) & (v < FOREIGN_GREY_V_MAX),
+        (s < FOREIGN_DARK_S_MAX) & (v < FOREIGN_DARK_V_MAX),
     )
     for mask, (thr_area, thr_fill) in zip(masks, FOREIGN_BLOB_CHECKS):
         area, w, h, fill = _largest_cc_norm(mask)
-        if area >= thr_area and fill >= thr_fill and max(w, h) >= 1.0:
+        if area >= thr_area and fill >= thr_fill and max(w, h) >= FOREIGN_MIN_EXTENT:
             return True
     return False
 
@@ -486,10 +492,10 @@ def loot_patches(frame: np.ndarray, grid: Grid) -> np.ndarray:
     H, W = frame.shape[:2]
     for k, (x, y) in enumerate(grid.slots):
         sd = grid.side[k]
-        xa, xb = int(round(x - 1.3 * sd)), int(round(x + 1.3 * sd))
-        ya, yb = int(round(y - 0.6 * sd)), int(round(y + 1.8 * sd))
+        xa, xb = int(round(x - LOOT_WIN_X_FRAC * sd)), int(round(x + LOOT_WIN_X_FRAC * sd))
+        ya, yb = int(round(y - LOOT_WIN_UP_FRAC * sd)), int(round(y + LOOT_WIN_DOWN_FRAC * sd))
         p = frame[max(0, ya):min(H, yb), max(0, xa):min(W, xb)]
-        if p.shape[0] >= 4 and p.shape[1] >= 4:
+        if p.shape[0] >= LOOT_WIN_MIN_PX and p.shape[1] >= LOOT_WIN_MIN_PX:
             out[k] = cv2.resize(p, (PATCH_W, PATCH_H), interpolation=cv2.INTER_AREA)
     return out
 
@@ -498,7 +504,7 @@ def bag_anchor(k: int) -> tuple[float, float]:
     """Где в окне лута лежит куча золота большого мешка у слота k (доли окна).
     Подогнано по обеим записям (ошибка < 0.025): камера мини-игры фиксирована."""
     r, c = divmod(k, COLS)
-    return 0.6685 - 0.0807 * c, 0.7067 - 0.1039 * r
+    return BAG_ANCHOR_X0 - BAG_ANCHOR_DX * c, BAG_ANCHOR_Y0 - BAG_ANCHOR_DY * r
 
 
 def _gold_pair_hsv(hsv: np.ndarray, anchor: tuple[float, float] | None = None) -> tuple[float, float]:
@@ -517,7 +523,8 @@ def _gold_pair_hsv(hsv: np.ndarray, anchor: tuple[float, float] | None = None) -
         # Жёлтые части героя (плюмаж, оружие) длиннее/шире — не считаем.
         w_ = st[i, cv2.CC_STAT_WIDTH] / PATCH_W
         h_ = st[i, cv2.CC_STAT_HEIGHT] / PATCH_H
-        if w_ > GOLD_MAX_W or h_ > GOLD_MAX_H or not (0.6 <= w_ / max(h_, 1e-3) <= 2.8):
+        if (w_ > GOLD_MAX_W or h_ > GOLD_MAX_H
+                or not (GOLD_MIN_ASPECT <= w_ / max(h_, GOLD_ASPECT_EPS) <= GOLD_MAX_ASPECT)):
             continue
         ar = float(st[i, cv2.CC_STAT_AREA]) / a
         if ar > gold_free:
@@ -582,7 +589,8 @@ def _median_batch_u8(arr: np.ndarray) -> np.ndarray:
 def _window_gold(stack: np.ndarray, anchor: tuple[float, float] | None = None) -> list[float]:
     """gold по 5 временным отрезкам показа: медиана отрезка -> patch_metrics."""
     n = stack.shape[0]
-    q, r = divmod(n, 5)
+    parts = WINDOW_GOLD_PARTS
+    q, r = divmod(n, parts)
     H, W, C = stack.shape[1:]
     wins = []
     if r:
@@ -590,9 +598,9 @@ def _window_gold(stack: np.ndarray, anchor: tuple[float, float] | None = None) -
         for j in range(r):
             hsv = cv2.cvtColor(np.ascontiguousarray(meds[j]), cv2.COLOR_BGR2HSV)
             wins.append(_gold_pair_hsv(hsv, anchor)[0])
-    if 5 - r:
-        meds = _median_batch_u8(stack[r * (q + 1):].reshape(5 - r, q, H, W, C))
-        for j in range(5 - r):
+    if parts - r:
+        meds = _median_batch_u8(stack[r * (q + 1):].reshape(parts - r, q, H, W, C))
+        for j in range(parts - r):
             hsv = cv2.cvtColor(np.ascontiguousarray(meds[j]), cv2.COLOR_BGR2HSV)
             wins.append(_gold_pair_hsv(hsv, anchor)[0])
     return wins
@@ -604,7 +612,7 @@ def _clean_fraction(stack: np.ndarray, med: np.ndarray) -> float:
     diff = (np.maximum(stack, med).sum(axis=(1, 2, 3), dtype=np.uint32)
             - np.minimum(stack, med).sum(axis=(1, 2, 3), dtype=np.uint32))
     d = diff.astype(np.float64) / stack[0].size
-    return float((d < max(6.0, 1.5 * float(np.median(d)))).mean())
+    return float((d < max(CLEAN_DIFF_MIN, CLEAN_MEDIAN_FACTOR * float(np.median(d)))).mean())
 
 
 class LootAccumulator:
@@ -634,17 +642,17 @@ class LootAccumulator:
     foreign: np.ndarray
     red_ok: np.ndarray
 
-    BIG_MIN = 0.09        # абсолютный минимум для большого мешка (доля side²)
-    BIG_PROMOTE_MIN = 0.045   # порог «пограничного» золота для добора по количеству
+    BIG_MIN = LOOT_BIG_MIN
+    BIG_PROMOTE_MIN = LOOT_BIG_PROMOTE_MIN
     HEART_MIN = HEART_MIN_AREA
-    SAMPLE_EVERY_S = 1.0 / 6.0
-    MAX_SAMPLES = 40
-    MIN_SAMPLES = 3
+    SAMPLE_EVERY_S = LOOT_SAMPLE_EVERY_S
+    MAX_SAMPLES = LOOT_MAX_SAMPLES
+    MIN_SAMPLES = LOOT_MIN_SAMPLES
     # На finalize слоты, посчитанные на текущем поколении выборки и отстающие
     # не больше чем на столько сэмплов, не пересчитываются: их метрики уже
     # практически финальны (разница ≤ пары сэмплов), а полный пересчёт всех 24
     # слотов на кадре падения ящиков — это сотни миллисекунд.
-    FINALIZE_MAX_STALENESS = 3
+    FINALIZE_MAX_STALENESS = LOOT_FINALIZE_MAX_STALENESS
 
     def __init__(self, n_big: int = 12, n_heart: int = 1) -> None:
         self.n_big = int(n_big) if n_big else 0
@@ -669,11 +677,12 @@ class LootAccumulator:
 
     @property
     def frames(self) -> int:
+        """Число накопленных сэмплов показа."""
         return len(self.samples)
 
     def sample_due(self, t: float) -> bool:
         """Пора ли брать новый сэмпл показа (6 Гц)."""
-        return t - self._last_t >= self.SAMPLE_EVERY_S * 0.98
+        return t - self._last_t >= self.SAMPLE_EVERY_S * SAMPLE_DUE_FACTOR
 
     def feed_frame(self, frame: np.ndarray, grid: Grid, t: float) -> None:
         """Добавить кадр (если пора) и обновить медиану одного слота."""
@@ -703,23 +712,24 @@ class LootAccumulator:
         self.full_gold[k] = full_g
         self.free_gold[k] = free_g
         gold = full_g
-        if n >= 10:
+        if n >= WINDOW_GOLD_MIN_SAMPLES:
             # Медианы по 5 отрезкам показа, берём ВТОРУЮ по величине кучу золота:
             # мешок лежит весь показ (виден минимум в двух отрезках, даже если
             # половину времени его закрывал баннер или герой), а герой, простоявший
             # на слоте один отрезок, второй раз не попадётся.
             wins = _window_gold(stack, anchor)
-            gold = float(np.sort(wins)[-2])
+            gold = float(np.sort(wins)[WINDOW_GOLD_RANK])
         self.metrics[k] = (gold, red, blue)
-        if n >= 3:
+        if n >= CLEAN_MIN_SAMPLES:
             self.clean[k] = _clean_fraction(stack, med)
         else:
-            self.clean[k] = 0.5
+            self.clean[k] = CLEAN_DEFAULT
         self._fresh[k] = True
         self._slot_gen[k] = self._gen
         self._slot_n[k] = n
 
     def finalize(self) -> None:
+        """Пересчитать устаревшие слоты перед полной классификацией."""
         if not self.samples:
             return
         n = len(self.samples)
@@ -787,9 +797,9 @@ class LootAccumulator:
         # Комбинированная оценка «большой мешок»: якорное золото — основной
         # сигнал, поддержка median/full_gold и видимость (не окклюдер) —
         # поправки для ранжирования при выборе top-n_big.
-        support = np.clip(self.full_gold / np.maximum(g, 1e-6), 0.0, 1.0)
-        score = g * (0.75 + 0.25 * support)
-        score = np.where(occ, score * 0.85, score)
+        support = np.clip(self.full_gold / np.maximum(g, SUPPORT_EPS), 0.0, 1.0)
+        score = g * (SCORE_FULL_WEIGHT + SCORE_SUPPORT_WEIGHT * support)
+        score = np.where(occ, score * SCORE_OCCLUDED_FACTOR, score)
 
         def rank_key(k: int) -> tuple[float, float, float, int]:
             return (float(score[k]), float(g[k]), float(self.clean[k]), -k)
@@ -841,36 +851,36 @@ class LootAccumulator:
             selected = {k for k in others if g[k] >= thr}
             excess = forced = boundary = set()
 
-        nsamp = min(1.0, self.frames / 12.0)
+        nsamp = min(1.0, self.frames / NSAMP_FULL_FRAMES)
         for k in range(N_SLOTS):
-            vis = 0.5 + 0.5 * self.clean[k]
+            vis = VIS_BASE + VIS_CLEAN * self.clean[k]
             if k == heart:
                 labels[k] = HEART
                 second = max((float(r[j]) for j in cands if j != heart), default=0.0)
-                c = float(min(1.0, max(0.0, (r[k] - second) / 0.15))) * vis * nsamp
+                c = float(min(1.0, max(0.0, (r[k] - second) / HEART_CONF_SCALE))) * vis * nsamp
                 if heart_amb:
-                    c = min(c, 0.5)
+                    c = min(c, HEART_AMB_CONF)
                 if occ[k]:
                     c = min(c, OCCLUDED_CONF)
                 conf[k] = float(c)
                 continue
             labels[k] = BIG if k in selected else OTHER
-            ratio = abs(np.log(max(g[k], 1e-3) / thr)) / np.log(1.5)
+            ratio = abs(np.log(max(g[k], GOLD_RATIO_FLOOR) / thr)) / np.log(GOLD_RATIO_BASE)
             # медиана за весь показ говорит другое — слот долго был закрыт
-            agree = 1.0 if (self.full_gold[k] >= thr) == (g[k] >= thr) else 0.55
+            agree = 1.0 if (self.full_gold[k] >= thr) == (g[k] >= thr) else AGREE_LOW
             c = float(min(1.0, ratio)) * vis * nsamp * agree
             if occ[k]:
                 # слот стабильно закрыт инородным блобом: «нет золота» здесь
                 # не доказательство «не мешок» — уверенность режется
                 c = min(c, OCCLUDED_CONF)
             if heart_amb and k in heart_other:
-                c = min(c, 0.35)
+                c = min(c, BORDERLINE_CONF)
             if heart_missing and labels[k] != BIG:
-                c = min(c, 0.35)
+                c = min(c, BORDERLINE_CONF)
             if k in excess or k in forced or k in boundary:
                 # спорная граница количества: сильный кандидат не влез в top-n,
                 # добор по дефициту или соседняя граница — не уверены
-                c = min(c, 0.35)
+                c = min(c, BORDERLINE_CONF)
             conf[k] = float(c)
         known = sum(1 for v in labels if v != UNKNOWN)
         return labels, known / N_SLOTS, conf
@@ -880,12 +890,12 @@ class LootAccumulator:
         по площади (если разрыв заметный), иначе самый большой разрыв (в разах)."""
         vals = np.sort(np.maximum(np.asarray(g, float), 0.0))[::-1]
         if len(vals) == 0 or vals[0] < self.BIG_MIN:
-            return 1e9
-        floor = 0.01                      # «нет золота» ≈ 0
+            return BIG_THRESHOLD_NONE
+        floor = BIG_THRESHOLD_FLOOR       # «нет золота» ≈ 0
         n = self.n_big
         if 0 < n < len(vals):
             hi, lo = vals[n - 1], max(vals[n], floor)
-            if hi >= self.BIG_MIN and hi / lo >= 1.4:
+            if hi >= self.BIG_MIN and hi / lo >= BIG_THRESHOLD_GAP:
                 return max(self.BIG_MIN, float(np.sqrt(hi * lo)))
         gap_thr, best = None, 0.0
         for i in range(len(vals) - 1):
@@ -894,14 +904,15 @@ class LootAccumulator:
                 break
             if hi / lo > best:
                 best, gap_thr = hi / lo, float(np.sqrt(hi * lo))
-        if gap_thr is None or best < 1.6:
-            return max(self.BIG_MIN, float(vals[0]) * 0.6)
+        if gap_thr is None or best < BIG_THRESHOLD_MIN_GAP:
+            return max(self.BIG_MIN, float(vals[0]) * BIG_THRESHOLD_FALLBACK)
         return max(self.BIG_MIN, gap_thr)
 
 
 # ---------------------------------------------------------------- калибровка
 
 def lid_mask(frame: np.ndarray) -> np.ndarray:
+    """Бинарная маска крышек ящиков (HSV-порог S/V) для всего кадра."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     s, v = hsv[:, :, 1], hsv[:, :, 2]
     return ((s < LID_S_MAX) & (v > LID_V_MIN) & (v < LID_V_MAX)).astype(np.uint8)
@@ -910,10 +921,10 @@ def lid_mask(frame: np.ndarray) -> np.ndarray:
 def snap_to_lid(frame: np.ndarray, x: float, y: float, expected_side: float) -> tuple[float, float, bool]:
     """Подтянуть клик к центру ближайшей крышки ящика (если она рядом и похожа по размеру)."""
     h, w = frame.shape[:2]
-    r = int(max(8, 1.2 * expected_side))
+    r = int(max(SNAP_R_MIN, SNAP_R_FACTOR * expected_side))
     x0, y0 = max(0, int(x) - r), max(0, int(y) - r)
     x1, y1 = min(w, int(x) + r + 1), min(h, int(y) + r + 1)
-    if x1 - x0 < 5 or y1 - y0 < 5:
+    if x1 - x0 < SNAP_MIN_PX or y1 - y0 < SNAP_MIN_PX:
         return x, y, False
     m = lid_mask(frame[y0:y1, x0:x1])
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -922,11 +933,11 @@ def snap_to_lid(frame: np.ndarray, x: float, y: float, expected_side: float) -> 
     a_exp = expected_side * expected_side
     for i in range(1, n):
         a = st[i, cv2.CC_STAT_AREA]
-        if not (0.3 * a_exp <= a <= 2.5 * a_exp):
+        if not (SNAP_AREA_MIN * a_exp <= a <= SNAP_AREA_MAX * a_exp):
             continue
         cx, cy = cen[i][0] + x0, cen[i][1] + y0
         d = (cx - x) ** 2 + (cy - y) ** 2
-        if d <= (0.8 * expected_side) ** 2 and (best is None or d < best[0]):
+        if d <= (SNAP_DIST_FACTOR * expected_side) ** 2 and (best is None or d < best[0]):
             best = (d, cx, cy)
     if best is None:
         return x, y, False

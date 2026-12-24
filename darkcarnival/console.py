@@ -165,7 +165,7 @@ def update_line(notice: str) -> str:
     text = str(notice or '').strip()
     if not text:
         return ''
-    return safe(f'{GOLD}{text}{RESET}')
+    return f'{GOLD}{text}{RESET}'
 
 
 if __name__ == '__main__':      # быстрый просмотр: python -m darkcarnival.console

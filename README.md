@@ -176,9 +176,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 Меню намеренно короткое: проверка на записи, быстрый анализ видео, калибровка,
 выбор способа захвата и поведение после игры из меню и CLI убраны. `capture`
-и `after_game` при необходимости задаются вручную в `config.json`;
-`darkcarnival/analyzer.py` и `tools/` остаются инструментами разработчика и в
-меню не входят.
+и `after_game` при необходимости задаются вручную в `config.json`.
 
 ## Настройки `config.json`
 
@@ -221,10 +219,9 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 ## Проверка и точность
 
-Проверка на записях, быстрый анализ и калибровка убраны из меню и CLI; это
-инструменты разработчика (`darkcarnival/analyzer.py`, `tools/ground_truth*.json`).
+Проверка на записях, быстрый анализ и калибровка убраны из меню и CLI.
 Точность на произвольной записи не гарантируется. Результаты на двух эталонных
-записях (разметка вручную, `tools/ground_truth*.json`):
+записях (разметка вручную):
 
 | Запись | Старт (смена таймера) | Показ лута | Волны | Итог | Разблокировка |
 |---|---|---|---|---|---|
@@ -235,8 +232,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 яркость ±15 %): 28 прогонов, 27 точно; в одном (запись 2, потеря 67 % кадров)
 две ошибки последней волны — оба слота помечены «?». Отрезки без старта игры
 (обратный отсчёт, конец игры, нет панели) не запускают ни игру, ни блокировку.
-Разметка трёх игр от 24.12 — `tools/ground_truth_2026-12-24_*.json`
-(`tools/eval.py` — харнесс оценки); на 720p30 перемешивание даёт 70/70 пар.
+На трёх играх от 24.12 при 720p30 перемешивание даёт 70/70 пар.
 
 Старт в фоновом режиме требует совпадения **в одном кадре** подтверждённой
 панели «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» и смены верхнего таймера с цифр на
@@ -247,9 +243,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 Для сообщения об ошибке приложи журнал консоли, время проблемного момента,
 разрешение, способ захвата (`capture`) и `config.json` без личных данных.
 
-Для разработчиков: `python -m unittest discover -s tests -v` (без видео);
-`tools/robust.py`, `tools/negative.py`, `tools/fake_live.py` — проверки на записях
-(видео положить в корень репозитория).
+Для разработчиков: `python -m unittest discover -s tests -v`.
 
 ## FAQ
 
@@ -299,7 +293,6 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 
 ## Публикация релиза
 
-Пошаговая инструкция: [docs/PUBLISH.md](docs/PUBLISH.md).
 После первого push тег **`v1.2.4`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
@@ -348,9 +341,6 @@ the timer is fixed (END needs ≥6 glyphs plus a 0.3 s hold); TITLE timer pollin
 is 0.06 s and robust at 30 fps. At 30 fps the shuffle now completes the lone
 pair correctly (`(9,16)` in wave 4) with fewer confidence-taint false “?” on
 same-class swaps — 70/70 pairs at 720p30; Russian and English UI supported.
-Ground truth for three games (2026-12-24) is in
-`tools/ground_truth_2026-12-24_*.json`; `tools/eval.py` is the evaluation
-harness.
 
 **Known limitations.** New arenas and a moving camera (e.g. recording 12-03-03
 with a shifted arena and camera pan between reveal and shuffle) are still not
@@ -388,7 +378,7 @@ display mode; the old tagline was removed from it. Video playback tests, quick a
 calibration, capture and after-game toggles were removed from the menu/CLI;
 `capture`, `after_game` and `display_mode` stay in `config.json` (set
 `"capture": "mss"` if bettercam/comtypes fails). Use borderless/windowed
-Dota. Tests, analyzer and `tools/` are developer-only and not in the menu.
+Dota. Tests are developer-only and not in the menu.
 
 **Distribution and launch.** `DarkCarnival.exe` is a self-contained PyInstaller
 onefile build (Python, OpenCV, Tk and bettercam bundled): no Python installation

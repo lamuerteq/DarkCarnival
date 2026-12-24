@@ -175,9 +175,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 Проверка на записи, анализ видео, калибровка, выбор захвата и поведение после
 игры из меню убраны; `capture` и `after_game` при необходимости задаются
-в `config.json`. Для разработчиков: `python -m unittest discover -s tests -v`;
-`darkcarnival/analyzer.py` и `tools/` — только для разработки, в меню их нет.
-Разметка трёх игр от 24.12 — `tools/ground_truth_2026-12-24_*.json`.
+в `config.json`. Для разработчиков: `python -m unittest discover -s tests -v`.
 
 ## `config.json`
 

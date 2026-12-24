@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
 import re
 import sys
@@ -266,8 +267,13 @@ def status_text(res, paused=False, fps=None):
 
 
 # --- рисование --------------------------------------------------------------
+@functools.lru_cache(maxsize=256)
 def _mix(c1, c2, a):
-    """Смешать цвета #rrggbb: a=0 → c1, a=1 → c2."""
+    """Смешать цвета #rrggbb: a=0 → c1, a=1 → c2.
+
+    Чистая функция от статичной палитры: результат кэшируется (поведение не
+    изменено, палитра статична).
+    """
     p = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
     q = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
     return '#' + ''.join(f'{round(x + (y - x) * a):02x}' for x, y in zip(p, q))
@@ -370,6 +376,9 @@ class GridWindow:
         self.f_bag = (ui, 7, 'bold')
         self.f_q = (ui, 9, 'bold')
         self.f_conf = (ui, 7, 'bold')
+        # Tk-шрифт для измерения текста бейджа создаём один раз на окно
+        # (поведение не изменено, шрифт статичен).
+        self._f_badge_font = tkfont.Font(root=self.win, font=self.f_badge)
 
         W = self.W
         # шапка: бренд + значки состояния
@@ -525,7 +534,9 @@ class GridWindow:
 
     # --- рисование ----------------------------------------------------------
     def _badge(self, c, x_right, y, text, fill, fg, lock=False):
-        f = tkfont.Font(font=self.f_badge)
+        f = getattr(self, '_f_badge_font', None)
+        if f is None:
+            f = tkfont.Font(font=self.f_badge)
         pad = 22 if lock else 8
         w = f.measure(text) + pad + 8
         _round_rect(c, x_right - w, y, x_right, y + 18, 8, fill=fill, outline='')

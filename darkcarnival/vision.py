@@ -229,7 +229,18 @@ class Evidence:
     def occupancy(self) -> np.ndarray:
         """Доля крышки в центре каждого слота (ящик стоит ≈ 0.6-1, пусто ≈ 0-0.2)."""
         g = self.grid
-        return self.box_mean(g.to_small(g.slots), OCCUPANCY_HALF_FACTOR * g.side * g.k)
+        shape = self.map.shape
+        # Индексы окон занятости зависят только от сетки и формы карты, не от
+        # кадра: считаем один раз на сетку (поведение не изменено, сетка статична).
+        cached = getattr(g, '_occ_idx_cache', None)
+        if cached is not None and cached[0] == shape:
+            idx = cached[1]
+        else:
+            idx = self._box_indices(
+                g.to_small(g.slots), OCCUPANCY_HALF_FACTOR * g.side * g.k,
+                shape[1], shape[0])
+            g._occ_idx_cache = (shape, idx)
+        return self.box_mean_at(idx)
 
 
 # ---------------------------------------------------------------- лут

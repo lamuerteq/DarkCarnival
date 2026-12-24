@@ -14,6 +14,9 @@ from .constants import (
     GRAB_ONCE_POLL_S, GRAB_ONCE_RETRIES, NO_FRAME_SWITCH_S, PREFERRED,
     PROCESS_LIST_TIMEOUT_S, SCREEN_FALLBACK_H, SCREEN_FALLBACK_W,
 )
+from .logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 
 # bettercam (через comtypes) на Python 3.11+/Windows 11 при потере доступа к
@@ -346,9 +349,16 @@ class ScreenCapture:
             return True
 
     def _set_error(self, generation: int, stop: threading.Event, msg: str) -> None:
+        current = False
         with self._lock:
             if self._is_current(generation, stop):
                 self.error = msg
+                current = True
+        if current:
+            try:
+                logger.debug('capture error: %s', msg)
+            except Exception:
+                pass
 
     def _set_backend(self, generation: int, stop: threading.Event, name: str) -> None:
         with self._lock:
@@ -448,7 +458,14 @@ class ScreenCapture:
             owner._tls.generation = generation
             owner._tls.stop = stop_event
             try:
-                target()
+                try:
+                    target()
+                except BaseException:
+                    try:
+                        logger.exception('capture thread failed')
+                    except Exception:
+                        pass
+                    raise
             finally:
                 owner._tls.generation = None
                 owner._tls.stop = None

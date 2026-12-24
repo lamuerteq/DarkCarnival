@@ -241,6 +241,13 @@ class _Pump:
             self._loop()
         except BaseException as exc:
             self._error = exc
+            try:
+                # Ленивый импорт: inputlock.py остаётся dependency-free и
+                # загружается тестами как отдельный модуль вне пакета.
+                from .logging_setup import get_logger
+                get_logger(__name__).exception('mouse pump thread failed')
+            except Exception:
+                pass
         finally:
             self._stopping.set()
             try:

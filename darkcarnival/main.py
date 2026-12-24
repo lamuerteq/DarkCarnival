@@ -17,6 +17,7 @@ from . import __version__
 from . import capture
 from . import config as cfgmod
 from . import console
+from . import safe_ops
 from . import updater
 from .logging_setup import get_logger, setup_logging
 from .config import (_after_game_mode, _cycle_display_mode, _display_mode,
@@ -430,7 +431,7 @@ class LiveRunner:
 
 def _dota_window(cfg):
     """(hwnd, (left, top, w, h)) клиентской области Dota 2 или (None, None)."""
-    info = capture.find_game_window(cfg.get('window_title', 'Dota 2'))
+    info = safe_ops.safe_find_game_window(cfg.get('window_title', 'Dota 2'))
     if not info:
         return None, None
     try:
@@ -449,7 +450,7 @@ def _presence_only(cfg):
     при гонке между вызовами трактуем его как 'running' (окно вот-вот появится).
     """
     try:
-        presence = capture.game_presence(cfg.get('window_title', 'Dota 2'))
+        presence = safe_ops.safe_game_presence(cfg.get('window_title', 'Dota 2'))
     except Exception:
         presence = 'none'
     if presence == 'minimized':
@@ -575,7 +576,7 @@ def _window_focus(hwnd, grid_win):
     if hwnd is None:
         return False
     try:
-        if capture.window_active(hwnd):
+        if safe_ops.safe_window_active(hwnd):
             return True
     except Exception:
         pass
@@ -788,7 +789,7 @@ def run_live(cfg, background=True):
     print('Ход игры:')
     root = tk.Tk()
     root.withdraw()
-    active = capture.window_active(hwnd)
+    active = safe_ops.safe_window_active(hwnd)
     runner = LiveRunner(region, cfg, background=True, track_crates=overlay_mode)
     runner.set_active(active)
     state = {'quit': False, 'explicit_stop': False, 'f8': False, 'region': region,
@@ -807,9 +808,9 @@ def run_live(cfg, background=True):
     def save_pos(x, y):
         cfg['grid_x'], cfg['grid_y'] = int(x), int(y)
         try:
-            disk = cfgmod.load(BASE_DIR)
+            disk = safe_ops.safe_load_config(BASE_DIR)
             disk['grid_x'], disk['grid_y'] = int(x), int(y)
-            cfgmod.save(BASE_DIR, disk)
+            safe_ops.safe_save_config(BASE_DIR, disk)
         except Exception:
             pass
 
@@ -1102,7 +1103,7 @@ def banner(cfg):
 
 def menu():
     """Интерактивное консольное меню (пункты 1/2/3/0)."""
-    cfg = cfgmod.load(BASE_DIR)
+    cfg = safe_ops.safe_load_config(BASE_DIR)
     while True:
         banner(cfg)
         ch = input('  Выбор: ').strip()
@@ -1116,15 +1117,15 @@ def menu():
                         continue
                     # Явный выход из живого режима (Esc в консоли/на схеме,
                     # Ctrl+C) — возвращаемся в меню без лишнего «Enter».
-                    cfg = cfgmod.load(BASE_DIR)
+                    cfg = safe_ops.safe_load_config(BASE_DIR)
                     continue
             elif ch == '2':
                 cfg['lock_mouse'] = not cfg.get('lock_mouse', True)
-                cfgmod.save(BASE_DIR, cfg)
+                safe_ops.safe_save_config(BASE_DIR, cfg)
                 continue
             elif ch == '3':
                 _cycle_display_mode(cfg)
-                cfgmod.save(BASE_DIR, cfg)
+                safe_ops.safe_save_config(BASE_DIR, cfg)
                 continue
             elif ch in ('0', 'q', 'й'):
                 return
@@ -1136,7 +1137,7 @@ def menu():
             import traceback
             traceback.print_exc()
             print(f'{C_BAD}Ошибка: {e}{C_R}')
-        cfg = cfgmod.load(BASE_DIR)
+        cfg = safe_ops.safe_load_config(BASE_DIR)
         input(f'\n  {C_DIM}Enter — назад в меню{C_R}')
 
 
@@ -1150,7 +1151,7 @@ def main(argv=None):
     ui.enable_dpi_awareness()
     argv = list(sys.argv[1:] if argv is None else argv)
     logger.info('app start: version=%s argv=%s', __version__, argv)
-    cfg = cfgmod.load(BASE_DIR)
+    cfg = safe_ops.safe_load_config(BASE_DIR)
     _update_check_start(cfg)             # в самом начале после загрузки настроек
     capture.PREFERRED = cfg.get('capture', 'auto')
     if not argv:

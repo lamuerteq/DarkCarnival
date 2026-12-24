@@ -25,6 +25,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from . import __version__
+from .logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 DEFAULT_REPO = 'lamuerteq/DarkCarnival'
 API_URL_TEMPLATE = 'https://api.github.com/repos/{repo}/releases/latest'
@@ -273,6 +276,10 @@ class UpdateCheckHandle:
                 info = UpdateInfo(current=self._current,
                                   error='внутренняя ошибка проверки обновлений')
         except Exception as exc:  # noqa: BLE001 - поток не должен падать
+            try:
+                logger.warning('update check thread failed: %s', exc)
+            except Exception:
+                pass
             info = UpdateInfo(current=self._current,
                               error=_friendly_error(exc))
         with self._lock:

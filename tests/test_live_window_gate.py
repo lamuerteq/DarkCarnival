@@ -12,12 +12,13 @@ import numpy as np
 from darkcarnival import config, main as main_mod, updater
 from darkcarnival.main import (
     LiveRunner, _can_start_runner, _capture_dead, _cycle_display_mode,
-    _display_mode, _display_mode_label, _dota_window, _drop_runner, _f8_edge,
-    _grid_focused, _grid_visible, _log_printer, _missing_wait_text,
-    _overlay_visible, _presence_only, _presence_text, _replace_capture,
-    _runner_dead, _startup_wait_line, _switch_flush, _update_active,
-    _update_check_start, _update_notice, _updates_enabled,
-    _wait_for_dota_window, _window_focus, _window_status, banner, menu, run_live,
+    _display_mode, _display_mode_label, _dota_window, _drop_runner,
+    _esc_quits_live, _f8_edge, _grid_focused, _grid_visible, _live_should_finish,
+    _log_printer, _missing_wait_text, _overlay_visible, _presence_only,
+    _presence_text, _replace_capture, _run_live_until_stopped, _runner_dead,
+    _startup_wait_line, _switch_flush, _update_active, _update_check_start,
+    _update_notice, _updates_enabled, _wait_for_dota_window, _window_focus,
+    _window_status, banner, menu, run_live,
 )
 from darkcarnival.trigger import ARMED, GAME, IDLE
 from darkcarnival.vision import Grid
@@ -983,7 +984,8 @@ class LiveOverlayModeTests(unittest.TestCase):
             patch('darkcarnival.main.OverlayWindow', new=overlay_new),
             patch('darkcarnival.main.LiveRunner', _FakeRunner),
             patch('darkcarnival.main._dota_window', return_value=(0x100, region)),
-            patch('darkcarnival.main.capture.window_active', return_value=True),
+            patch('darkcarnival.main.capture.window_active',
+                  side_effect=lambda _h: not keys['esc']),
             patch('darkcarnival.main.capture.backend_name', return_value='test'),
             patch('darkcarnival.main._key_down', side_effect=fake_key),
             patch('darkcarnival.main._UPDATE_HANDLE', None),
@@ -1304,12 +1306,15 @@ class UpdateCheckStartupTests(unittest.TestCase):
         sc.assert_called_once_with()
 
         events.clear()
+        def fake_run(c):
+            events.append(('live', c))
+            return 'exit'
+
         with patch('darkcarnival.main._UPDATE_HANDLE', None), \
                 patch('darkcarnival.main.cfgmod.load',
                       side_effect=lambda base: (events.append('cfg'), cfg)[1]), \
                 patch('darkcarnival.updater.start_check', side_effect=fake_start) as sc2, \
-                patch('darkcarnival.main.run_live',
-                      side_effect=lambda c: events.append(('live', c))), \
+                patch('darkcarnival.main.run_live', side_effect=fake_run), \
                 patch('darkcarnival.ui.enable_dpi_awareness'):
             rc = main_mod.main(['live'])
         self.assertEqual(rc, 0)
@@ -1347,7 +1352,8 @@ class UpdateCheckStartupTests(unittest.TestCase):
             patch('darkcarnival.ui.GridWindow', _FakeGridWindow),
             patch('darkcarnival.main.LiveRunner', _FakeRunner),
             patch('darkcarnival.main._dota_window', return_value=(0x100, region)),
-            patch('darkcarnival.main.capture.window_active', return_value=True),
+            patch('darkcarnival.main.capture.window_active',
+                  side_effect=lambda _h: not keys['esc']),
             patch('darkcarnival.main.capture.backend_name', return_value='test'),
             patch('darkcarnival.main._key_down', side_effect=fake_key),
         ]
@@ -1407,6 +1413,284 @@ class UpdateCheckStartupTests(unittest.TestCase):
             text = self._run_live_with_updates(cfg)
         sc.assert_called_once_with()
         self.assertEqual(text.count(self.NOTICE), 1)
+
+
+# ======================================================================
+# Автопродолжение после игры: wait никогда не выходит в меню сам
+# ======================================================================
+class LiveAutoResumeTests(unittest.TestCase):
+    def setUp(self):
+        _FakeRunner.instances = []
+        _FakeGridWindow.instances = []
+        _FakeOverlay.instances = []
+
+    # ---- чистые решения ----------------------------------------------------
+    def test_esc_quits_only_outside_dota_or_on_our_grid(self):
+        grid = SimpleNamespace(hwnd=1)
+        with patch('darkcarnival.main._grid_focused', return_value=False):
+            # Dota в фокусе: Esc — игровая клавиша, живой режим не трогаем
+            self.assertFalse(_esc_quits_live(True, grid))
+            self.assertFalse(_esc_quits_live(True, None))
+            # фокус не в Dota (консоль/другое окно) — явный выход
+            self.assertTrue(_esc_quits_live(False, grid))
+        with patch('darkcarnival.main._grid_focused', return_value=True):
+            # фокус на нашей схеме — явный выход
+            self.assertTrue(_esc_quits_live(True, grid))
+
+    def test_live_should_finish_never_true_in_wait_even_with_finished_flags(self):
+        runner = SimpleNamespace(
+            watcher=SimpleNamespace(finished=True),
+            result=SimpleNamespace(finished=True),
+        )
+        for bad in ('wait', None, '', 'bogus', ' WAIT '):
+            with self.subTest(after_game=bad):
+                self.assertFalse(
+                    _live_should_finish({'after_game': bad}, runner))
+        self.assertFalse(_live_should_finish({}, runner))
+        self.assertFalse(_live_should_finish(None, runner))
+        # exit/menu — единственные режимы, где завершение watcher закрывает live
+        self.assertTrue(_live_should_finish({'after_game': 'exit'}, runner))
+        self.assertTrue(_live_should_finish({'after_game': 'menu'}, runner))
+        # старый/упрощённый runner без watcher.finished — по result.finished
+        fake = SimpleNamespace(result=SimpleNamespace(finished=True))
+        self.assertFalse(_live_should_finish({'after_game': 'wait'}, fake))
+        self.assertFalse(_live_should_finish({'after_game': 'bogus'}, fake))
+        self.assertTrue(_live_should_finish({'after_game': 'exit'}, fake))
+        self.assertTrue(_live_should_finish({'after_game': 'menu'}, fake))
+        self.assertFalse(_live_should_finish(
+            {'after_game': 'exit'}, SimpleNamespace(result=None)))
+
+    def test_live_done_wait_false_exit_true(self):
+        cfg = config.default_config()
+        cfg['lock_mouse'] = False
+        runner = LiveRunner((0, 0, 1440, 810), cfg, background=True)
+        try:
+            self.assertFalse(runner.live_done())
+            runner.watcher.finished = True
+            self.assertTrue(runner.live_done())
+            # wait-настройка важнее случайно взведённого флага watcher
+            self.assertFalse(_live_should_finish(cfg, runner))
+        finally:
+            runner.inputlock.close()
+
+    # ---- цикл пункта 1 / live ---------------------------------------------
+    def test_run_live_until_stopped_auto_resumes_wait_after_unexpected_return(self):
+        calls = []
+        sleeps = []
+        actions = iter([None, None, 'quit'])
+
+        def run(cfg):
+            calls.append(cfg)
+            return next(actions)
+
+        cfg = {'after_game': 'wait'}
+        with redirect_stdout(io.StringIO()) as out:
+            action = _run_live_until_stopped(cfg, run=run,
+                                             sleep=sleeps.append, pause_s=0.25)
+        self.assertEqual(action, 'quit')
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(c is cfg for c in calls))
+        self.assertEqual(sleeps, [0.25, 0.25])
+        text = out.getvalue()
+        self.assertEqual(text.count('автоматически продолжаю ждать'), 2)
+
+    def test_run_live_until_stopped_explicit_actions_do_not_restart(self):
+        for action in ('exit', 'menu', 'quit'):
+            with self.subTest(action=action):
+                calls = []
+                sleeps = []
+
+                def run(cfg, _a=action):
+                    calls.append(cfg)
+                    return _a
+
+                with redirect_stdout(io.StringIO()) as out:
+                    got = _run_live_until_stopped(
+                        {'after_game': 'wait'}, run=run,
+                        sleep=sleeps.append, pause_s=0.25)
+                self.assertEqual(got, action)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(out.getvalue(), '')
+
+    def test_run_live_until_stopped_invalid_after_game_auto_resumes(self):
+        calls = []
+        actions = iter([None, 'menu'])
+
+        def run(cfg):
+            calls.append(cfg)
+            return next(actions)
+
+        with redirect_stdout(io.StringIO()):
+            got = _run_live_until_stopped(
+                {'after_game': 'bogus'}, run=run,
+                sleep=lambda _s: None, pause_s=0)
+        self.assertEqual(got, 'menu')
+        self.assertEqual(len(calls), 2)
+
+    def test_run_live_until_stopped_non_wait_unexpected_return_goes_to_menu(self):
+        for mode in ('exit', 'menu'):
+            with self.subTest(after_game=mode):
+                calls = []
+                sleeps = []
+
+                def run(cfg):
+                    calls.append(cfg)
+                    return None
+
+                with redirect_stdout(io.StringIO()) as out:
+                    got = _run_live_until_stopped(
+                        {'after_game': mode}, run=run,
+                        sleep=sleeps.append, pause_s=0.25)
+                self.assertEqual(got, 'menu')
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(out.getvalue(), '')
+
+    def test_menu_option_1_auto_resumes_in_wait_without_enter_or_second_1(self):
+        cfg = config.default_config()
+        cfg['after_game'] = 'wait'
+        calls = []
+        actions = iter([None, 'menu'])       # неожиданный возврат, затем штатный menu
+        banners = []
+        sleeps = []
+        inputs = iter(['1', '0'])            # Enter/повторный «1» не требуются
+
+        def fake_run(c):
+            calls.append(c)
+            return next(actions)
+
+        with patch('darkcarnival.main.cfgmod.load', return_value=cfg), \
+                patch('darkcarnival.main.banner',
+                      side_effect=lambda c: banners.append(c['after_game'])), \
+                patch('darkcarnival.main.run_live', side_effect=fake_run), \
+                patch('darkcarnival.main.time.sleep',
+                      side_effect=lambda s: sleeps.append(s)), \
+                patch('builtins.input', side_effect=lambda *a: next(inputs)) as inp, \
+                redirect_stdout(io.StringIO()) as out:
+            menu()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(banners), 2)
+        self.assertEqual(len(sleeps), 1)
+        self.assertIn('автоматически продолжаю ждать', out.getvalue())
+        # прочитаны ровно «1» и «0»; никакого «Enter — назад в меню» не было
+        self.assertEqual(inp.call_count, 2)
+
+    # ---- run_live: Esc в Dota не выходит, явный Esc выходит ----------------
+    def _run_live_script(self, cfg, before_tick):
+        region = (10, 20, 1440, 810)
+        cfg['display_mode'] = 'window'
+        cfg['grid_x'] = 0
+        cfg['grid_y'] = 0
+        root = _FakeRoot()
+        keys = {'esc': False, 'active': True}
+        root.before_tick = lambda n: before_tick(n, keys)
+
+        def fake_key(vk):
+            return bool(keys['esc']) if vk == 0x1b else False
+
+        def fake_active(_hwnd):
+            return bool(keys['active'])
+
+        with patch('tkinter.Tk', return_value=root), \
+                patch('darkcarnival.ui.GridWindow', _FakeGridWindow), \
+                patch('darkcarnival.main.LiveRunner', _FakeRunner), \
+                patch('darkcarnival.main._dota_window', return_value=(0x100, region)), \
+                patch('darkcarnival.main.capture.window_active',
+                      side_effect=fake_active), \
+                patch('darkcarnival.main.capture.backend_name', return_value='test'), \
+                patch('darkcarnival.main._key_down', side_effect=fake_key), \
+                patch('darkcarnival.main.time.sleep', return_value=None), \
+                patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.updater.start_check',
+                      return_value=SimpleNamespace(notice=lambda: None)), \
+                redirect_stdout(io.StringIO()) as out:
+            ret = run_live(cfg)
+        return ret, root.ticks, out.getvalue()
+
+    def test_run_live_ignores_esc_while_dota_focused_then_exits_on_explicit_esc(self):
+        cfg = config.default_config()
+        cfg['after_game'] = 'wait'
+        seen = {'ticks_at_esc': []}
+
+        def before_tick(n, keys):
+            # Тики 1..4: Esc зажат в Dota (фокус в игре) — выходить нельзя.
+            # Тик 5: фокус ушёл в консоль, Esc — явный выход из live.
+            if 1 <= n <= 4:
+                keys['esc'] = True
+                keys['active'] = True
+                seen['ticks_at_esc'].append(n)
+            elif n >= 5:
+                keys['esc'] = True
+                keys['active'] = False
+
+        ret, ticks, text = self._run_live_script(cfg, before_tick)
+        self.assertEqual(ret, 'quit')
+        self.assertEqual(seen['ticks_at_esc'], [1, 2, 3, 4])
+        self.assertEqual(ticks, 6)            # тики 0..5, выход только на 5-м
+        self.assertIn('Dota 2 не в фокусе', text)
+
+    def test_run_live_wait_ignores_finished_result_and_waits_for_next_game(self):
+        # Даже если result.finished ошибочно/устаревше True, в wait после игры
+        # live не завершается: ждём явного Esc (здесь — из консоли на тике 4).
+        cfg = config.default_config()
+        cfg['after_game'] = 'wait'
+
+        def before_tick(n, keys):
+            if _FakeRunner.instances:
+                _FakeRunner.instances[0].result.finished = True
+            if n >= 4:
+                keys['esc'] = True
+                keys['active'] = False
+
+        ret, ticks, _ = self._run_live_script(cfg, before_tick)
+        self.assertEqual(ret, 'quit')
+        self.assertEqual(ticks, 5)            # 0..4: три полных тика с «finished»
+
+    def test_run_live_returns_exit_or_menu_only_for_configured_after_game(self):
+        for mode in ('exit', 'menu'):
+            with self.subTest(after_game=mode):
+                _FakeRunner.instances = []
+                _FakeGridWindow.instances = []
+                cfg = config.default_config()
+                cfg['after_game'] = mode
+
+                def before_tick(n, keys):
+                    if _FakeRunner.instances:
+                        _FakeRunner.instances[0].result.finished = True
+
+                ret, ticks, _ = self._run_live_script(cfg, before_tick)
+                self.assertEqual(ret, mode)
+                self.assertEqual(ticks, 1)
+
+    def test_run_live_ctrl_c_is_explicit_quit(self):
+        cfg = config.default_config()
+        cfg['after_game'] = 'wait'
+        region = (10, 20, 1440, 810)
+        cfg['display_mode'] = 'window'
+        cfg['grid_x'] = 0
+        cfg['grid_y'] = 0
+
+        class _InterruptRoot(_FakeRoot):
+            def mainloop(self):
+                raise KeyboardInterrupt
+
+        root = _InterruptRoot()
+        with patch('tkinter.Tk', return_value=root), \
+                patch('darkcarnival.ui.GridWindow', _FakeGridWindow), \
+                patch('darkcarnival.main.LiveRunner', _FakeRunner), \
+                patch('darkcarnival.main._dota_window', return_value=(0x100, region)), \
+                patch('darkcarnival.main.capture.window_active', return_value=True), \
+                patch('darkcarnival.main.capture.backend_name', return_value='test'), \
+                patch('darkcarnival.main._key_down', return_value=False), \
+                patch('darkcarnival.main._UPDATE_HANDLE', None), \
+                patch('darkcarnival.updater.start_check',
+                      return_value=SimpleNamespace(notice=lambda: None)), \
+                redirect_stdout(io.StringIO()) as out:
+            ret = run_live(cfg)
+        self.assertEqual(ret, 'quit')
+        self.assertIn('Ctrl+C', out.getvalue())
+        self.assertTrue(_FakeRunner.instances[0].stopped)
 
 
 if __name__ == '__main__':

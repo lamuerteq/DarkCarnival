@@ -25,7 +25,8 @@ grid window and/or directly over the crates in the game (ESP overlay).
    loot reveal and the start of the shuffle by itself.
 4. Pick crates using the hints. After the game the tracker waits for the next one.
 5. **F8** — release the mouse and pause (press again to resume).
-   **Esc** or **Ctrl+C** — exit.
+**Esc** (when the console or grid window is focused) or **Ctrl+C** - exit. Pressing Esc inside Dota does not stop the tracker.
+After a game the tracker keeps waiting for the next one automatically.
 
 ## Menu
 

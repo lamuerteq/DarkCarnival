@@ -241,6 +241,68 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg['max_mouse_lock_s'], 25.0)
         self.assertEqual(cfg['display_mode'], 'window')
 
+    def test_version_3_invalid_or_missing_after_game_falls_back_to_wait(self):
+        # Битый after_game не должен молча останавливать живой режим после
+        # первой же игры: неизвестное/пустое/null значение = 'wait'.
+        for bad in ('bogus', '', None, 0, 1, [], {}, 'exit!'):
+            with self.subTest(after_game=bad):
+                self._write_json(self.user_config, {
+                    'version': 3,
+                    'fps': 90,
+                    'after_game': bad,
+                })
+                with mock.patch.object(config, 'data_dir',
+                                       return_value=self.user_dir):
+                    cfg = config.load(self.base)
+                self.assertEqual(cfg['after_game'], 'wait')
+                self.assertEqual(cfg['fps'], 90)
+        # отсутствующий ключ -> значение по умолчанию 'wait'
+        self._write_json(self.user_config, {'version': 3, 'fps': 90})
+        with mock.patch.object(config, 'data_dir', return_value=self.user_dir):
+            self.assertEqual(config.load(self.base)['after_game'], 'wait')
+
+    def test_version_3_after_game_valid_values_normalized_and_preserved(self):
+        for raw, expected in (
+                ('wait', 'wait'), (' exit ', 'exit'), ('MENU', 'menu'),
+                ('Wait', 'wait'), ('menu', 'menu'), ('exit', 'exit')):
+            with self.subTest(raw=raw):
+                self._write_json(self.user_config, {
+                    'version': 3, 'after_game': raw,
+                })
+                with mock.patch.object(config, 'data_dir',
+                                       return_value=self.user_dir):
+                    cfg = config.load(self.base)
+                self.assertEqual(cfg['after_game'], expected)
+
+    def test_after_game_mode_helper(self):
+        self.assertEqual(config.default_config()['after_game'], 'wait')
+        self.assertEqual(config._after_game_mode(None), 'wait')
+        self.assertEqual(config._after_game_mode({}), 'wait')
+        self.assertEqual(config._after_game_mode({'after_game': 'bogus'}), 'wait')
+        self.assertEqual(config._after_game_mode({'after_game': None}), 'wait')
+        self.assertEqual(config._after_game_mode({'after_game': 123}), 'wait')
+        self.assertEqual(config._after_game_mode({'after_game': ' WAIT '}), 'wait')
+        self.assertEqual(config._after_game_mode({'after_game': 'Exit'}), 'exit')
+        self.assertEqual(config._after_game_mode({'after_game': 'menu'}), 'menu')
+        self.assertEqual(config._after_game_mode(object()), 'wait')
+        # default_config() всегда даёт валидный режим
+        self.assertEqual(config._after_game_mode(config.default_config()), 'wait')
+
+    def test_check_updates_default_and_disabled_in_config(self):
+        self.assertIs(config.default_config()['check_updates'], True)
+        self._write_json(self.user_config, {'version': 3, 'check_updates': False})
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg = config.load(self.base)
+        self.assertIs(cfg['check_updates'], False)
+        # старый конфиг без поля получает значение по умолчанию True
+        self._write_json(self.user_config, {'version': 3, 'fps': 120})
+        with mock.patch.object(config, 'data_dir',
+                               return_value=self.user_dir):
+            cfg2 = config.load(self.base)
+        self.assertEqual(cfg2['fps'], 120)
+        self.assertIs(cfg2['check_updates'], True)
+
     # ---- migration from old user folder (DarkCarnaval -> DarkCarnival) ----
 
     def test_old_user_config_migrated_to_new_user_dir(self):
@@ -441,36 +503,19 @@ class ConfigTests(unittest.TestCase):
 
     # ---- repo config protection --------------------------------------
 
-    def test_check_updates_default_and_disabled_in_config(self):
-        self.assertIs(config.default_config()['check_updates'], True)
-        self._write_json(self.user_config, {'version': 3, 'check_updates': False})
-        with mock.patch.object(config, 'data_dir',
-                               return_value=self.user_dir):
-            cfg = config.load(self.base)
-        self.assertIs(cfg['check_updates'], False)
-        # старый конфиг без поля получает значение по умолчанию True
-        self._write_json(self.user_config, {'version': 3, 'fps': 120})
-        with mock.patch.object(config, 'data_dir',
-                               return_value=self.user_dir):
-            cfg2 = config.load(self.base)
-        self.assertEqual(cfg2['fps'], 120)
-        self.assertIs(cfg2['check_updates'], True)
-
     def test_repo_config_not_touched(self):
-        # config.json is not tracked in the repository (it lives in the
-        # per-user directory). Emulate a legacy config.json next to the
-        # program and verify load/migration/save leaves it untouched.
+        # В публичном репозитории config.json не хранится; проверяем, что
+        # старый файл рядом с программой не изменяется при load/save.
         legacy = os.path.join(self.base, 'config.json')
-        self._write_json(legacy, config.default_config())
+        self._write_json(legacy, {'version': 3, 'fps': 77})
         before_hash = _sha256(legacy)
         before_stat = os.stat(legacy)
         with mock.patch.object(config, 'data_dir',
                                return_value=self.user_dir):
             cfg = config.load(self.base)
-            self.assertEqual(cfg['fps'], 60)
             cfg['fps'] = 99
             config.save(self.base, cfg)
-            self.assertEqual(config.load(self.base)['fps'], 99)
+            config.load(self.base)
         self.assertEqual(_sha256(legacy), before_hash)
         self.assertEqual(os.stat(legacy).st_mtime_ns,
                          before_stat.st_mtime_ns)

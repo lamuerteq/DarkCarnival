@@ -18,7 +18,8 @@ from . import capture
 from . import config as cfgmod
 from . import console
 from . import updater
-from .config import _cycle_display_mode, _display_mode, _display_mode_label
+from .config import (_after_game_mode, _cycle_display_mode, _display_mode,
+                     _display_mode_label)
 from .crate_tracker import CrateTracker
 try:
     from .overlay import OverlayWindow
@@ -374,6 +375,15 @@ class LiveRunner:
             self._lock_requested = False
             self.result = self.watcher.result()
 
+    def live_done(self):
+        """True — watcher завершил наблюдение по after_game ('exit'/'menu').
+
+        Конец отдельной игры в режиме 'wait' сюда не относится: watcher сам
+        сбрасывает сессию и продолжает ждать следующую.
+        """
+        with self._mutex:
+            return bool(getattr(self.watcher, 'finished', False))
+
     def maintenance(self):
         """Safety state and fallback close also progress when capture is silent."""
         if not self._mutex.acquire(blocking=False):
@@ -651,6 +661,70 @@ def _f8_edge(active, running, down, prev):
     return bool(down and not prev), down
 
 
+def _esc_quits_live(active, grid_win):
+    """Esc завершает живой режим только вне окна Dota (консоль или схема).
+
+    В самой Dota Esc — игровая клавиша (меню, закрыть экран после мини-игры).
+    Раньше глобальный опрос Esc выводил из живого режима прямо во время игры
+    в Dota / сразу после неё, и трекер «останавливался» до повторного пункта 1.
+    Теперь Esc в Dota игнорируется; явный выход — Esc при фокусе на консоли
+    (Dota не активна) или на окне-схеме, закрытие схемы, Ctrl+C.
+    """
+    return (not active) or _grid_focused(grid_win)
+
+
+def _live_should_finish(cfg, runner):
+    """Наблюдение завершено по настройке after_game ('exit'/'menu'), а не просто
+    закончилась очередная игра.
+
+    В режиме 'wait' (и для битого/пустого after_game) — всегда False: конец
+    игры никогда не должен закрывать живой режим.
+    """
+    if _after_game_mode(cfg) == 'wait':
+        return False
+    watcher = getattr(runner, 'watcher', None)
+    if watcher is not None and hasattr(watcher, 'finished'):
+        check = getattr(runner, 'live_done', None)
+        if callable(check):
+            try:
+                return bool(check())
+            except Exception:
+                pass
+        return bool(watcher.finished)
+    res = getattr(runner, 'result', None)
+    return bool(res and getattr(res, 'finished', False))
+
+
+LIVE_RESUME_PAUSE_S = 1.0     # пауза перед авто-возвратом в ожидание (wait)
+
+
+def _run_live_until_stopped(cfg, run=None, sleep=None, pause_s=LIVE_RESUME_PAUSE_S):
+    """Пункт 1 меню и `live`: в режиме wait не выходим в меню после игры.
+
+    run_live сам после каждой игры возвращается в фоновое ожидание. Если же он
+    всё-таки завершился не по явной команде пользователя ('quit' — Esc в консоли
+    / на схеме, Ctrl+C) и не по after_game 'exit'/'menu', в режиме 'wait'
+    автоматически запускаем его снова (после короткой паузы), без меню,
+    Enter и повторного нажатия 1.
+    """
+    run = run_live if run is None else run
+    sleep = time.sleep if sleep is None else sleep
+    while True:
+        try:
+            action = run(cfg)
+        except KeyboardInterrupt:
+            raise
+        if action == 'exit':
+            return 'exit'
+        if action in ('menu', 'quit'):
+            return action
+        if _after_game_mode(cfg) != 'wait':
+            return 'menu'
+        print(f'  {C_DIM}наблюдение прервалось — автоматически продолжаю ждать '
+              f'следующую игру…{C_R}', flush=True)
+        sleep(pause_s)
+
+
 def run_live(cfg, background=True):
     """Живой фоновый режим: только окно Dota 2 и только когда оно в фокусе.
 
@@ -692,7 +766,8 @@ def run_live(cfg, background=True):
     print('Фоновый режим: старт только когда видны панель «ИГРА В ЯЩИКИ» и фаза «САЙДШОУ N» без таймера; '
           'пока Dota не в фокусе, ничего не читаю. Окно консоли можно свернуть.')
     print(f'Мышь блокируется со старта до конца {nb}-й волны; затем авто-пауза. '
-          + ('После игры — снова ожидание.' if cfg.get('after_game', 'wait') == 'wait'
+          + ('После игры — снова ожидание следующей (трекер не останавливается).'
+             if _after_game_mode(cfg) == 'wait'
              else 'После игры — авто-закрытие.'))
     print('Ход игры:')
     root = tk.Tk()
@@ -700,7 +775,8 @@ def run_live(cfg, background=True):
     active = capture.window_active(hwnd)
     runner = LiveRunner(region, cfg, background=True, track_crates=overlay_mode)
     runner.set_active(active)
-    state = {'quit': False, 'f8': False, 'region': region, 'hwnd': hwnd, 'active': active,
+    state = {'quit': False, 'explicit_stop': False, 'f8': False, 'region': region,
+             'hwnd': hwnd, 'active': active,
              'running': True, 'last_check': time.monotonic(), 'shown': None,
              'overlay_shown': False,
              'missing_notified': False, 'missing_presence': None,
@@ -709,6 +785,7 @@ def run_live(cfg, background=True):
 
     def stop(*_):
         state['quit'] = True
+        state['explicit_stop'] = True
 
     def save_pos(x, y):
         cfg['grid_x'], cfg['grid_y'] = int(x), int(y)
@@ -881,10 +958,18 @@ def run_live(cfg, background=True):
             if time.monotonic() - runner._loop_heartbeat < 0.25:
                 runner.inputlock.heartbeat()
             runner.maintenance()
-            if (runner.result and runner.result.finished) or _key_down(0x1b):
+            # Конец очередной игры в wait — не повод выходить: watcher уже
+            # сбросил сессию в ожидание. Завершаем только при after_game
+            # exit/menu либо по явному Esc вне окна Dota (консоль/схема).
+            done = _live_should_finish(cfg, runner)
+            esc = bool(_key_down(0x1b)) and _esc_quits_live(state['active'], grid_win)
+            if done or esc:
                 state['quit'] = True
-        elif _key_down(0x1b):
+                if not done:
+                    state['explicit_stop'] = True
+        elif bool(_key_down(0x1b)) and _esc_quits_live(state['active'], grid_win):
             state['quit'] = True
+            state['explicit_stop'] = True
 
         if state['quit']:
             if state['running']:
@@ -941,6 +1026,7 @@ def run_live(cfg, background=True):
         root.after(40, tick)
         root.mainloop()
     except KeyboardInterrupt:
+        state['explicit_stop'] = True
         print('\n  Ctrl+C — выхожу, мышь освобождена')
     finally:
         runner.stop()
@@ -950,8 +1036,12 @@ def run_live(cfg, background=True):
         except tk.TclError:
             pass
     flush()
-    if runner.result and runner.result.finished:
-        return 'menu' if cfg.get('after_game', 'wait') == 'menu' else 'exit'
+    mode = _after_game_mode(cfg)
+    if mode != 'wait' and (_live_should_finish(cfg, runner)
+                           or (runner.result and runner.result.finished)):
+        return 'menu' if mode == 'menu' else 'exit'
+    if state.get('explicit_stop'):
+        return 'quit'
     return None
 
 
@@ -988,10 +1078,15 @@ def menu():
         ch = input('  Выбор: ').strip()
         try:
             if ch == '1':
-                action = run_live(cfg)
+                action = _run_live_until_stopped(cfg)
                 if action == 'exit':
                     return
-                if action == 'menu':
+                if action in ('menu', 'quit'):
+                    if action == 'menu':
+                        continue
+                    # Явный выход из живого режима (Esc в консоли/на схеме,
+                    # Ctrl+C) — возвращаемся в меню без лишнего «Enter».
+                    cfg = cfgmod.load(BASE_DIR)
                     continue
             elif ch == '2':
                 cfg['lock_mouse'] = not cfg.get('lock_mouse', True)
@@ -1027,7 +1122,7 @@ def main(argv=None):
         return 0
     if argv[0] == 'live':
         try:
-            run_live(cfg)
+            _run_live_until_stopped(cfg)
         except KeyboardInterrupt:
             print('\n  Ctrl+C — выход')
         return 0

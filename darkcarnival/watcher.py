@@ -23,6 +23,7 @@ GameTrigger (IDLE → ARMED → GAME), даже если передали backgr
 """
 from __future__ import annotations
 
+from .config import _after_game_mode
 from .session import Session, IDLE as PH_IDLE
 from .trigger import (GameTrigger, IDLE, ARMED, GAME, STAGE_RU, timer_state,
                       panel_visible, END, RETRY_COOLDOWN_S)
@@ -86,6 +87,9 @@ class Watcher:
             return self._result()
         if self.stage == GAME:
             return self._update_game(frame)
+        if self.session.finished and self._after_session():
+            # Сессия завершилась вне GAME — уже перешли в новое ожидание.
+            return self._result()
         ev = self.trigger.update(frame, self.t) if self.trigger.due(self.t) else None
         if ev == 'armed':
             self._set_stage(ARMED, 'видна панель «ИГРА В ЯЩИКИ»')
@@ -155,13 +159,30 @@ class Watcher:
     def _after_session(self):
         """Ложный старт / конец игры. True — сессия заменена новой (ждём дальше)."""
         sess = self.session
-        if self.stage != GAME or self.finished:
+        if self.finished:
+            return False
+        mode = _after_game_mode(self.cfg)
+        if sess.finished and self.stage != GAME:
+            # Сессия завершилась вне GAME (не должно случаться в норме, но
+            # защищаемся): не оставляем watcher с мёртвой сессией. В wait —
+            # снова ждём следующую игру, иначе завершаем наблюдение.
+            self.games += 1
+            self.last_game = sess
+            if mode == 'wait':
+                self._new_session()
+                self.trigger.reset()
+                self._set_stage(IDLE, 'игра окончена, жду следующую')
+                return True
+            self.finished = True
+            return False
+        if self.stage != GAME:
             return False
         if sess.finished:
             self.games += 1
             self.last_game = sess
-            mode = self.cfg.get('after_game', 'wait')
             if mode == 'wait':
+                # Обычный конец игры в фоне: новая сессия, триггер без
+                # cooldown/need_fresh — следующая мини-игра стартует как обычно.
                 self._new_session()
                 self.trigger.reset()
                 self._set_stage(IDLE, 'игра окончена, жду следующую')

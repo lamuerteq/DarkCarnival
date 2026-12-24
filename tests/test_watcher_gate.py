@@ -801,6 +801,101 @@ class WatcherGateTests(unittest.TestCase):
         self.assertEqual(w.stage, IDLE)
         self.assertTrue(old.finished)
 
+    # --- автопродолжение после игры (wait) --------------------------------
+    def test_invalid_after_game_values_behave_as_wait_across_games(self):
+        # Битый/пустой/null after_game не должен останавливать наблюдение после
+        # первой игры: ведём себя как в 'wait' и запускаем следующую игру.
+        for bad in (None, '', 'bogus', 0, [], ' WAIT '):
+            with self.subTest(after_game=bad):
+                cfg = config.default_config()
+                cfg['lock_mouse'] = True
+                cfg['after_game'] = bad
+                grid = Grid.from_config(cfg, 1440, 810)
+                w = Watcher(grid, cfg, simulate=True, background=True)
+                t, _ = start_real(w)
+                self.assertEqual(w.stage, GAME)
+                with patch('darkcarnival.watcher.timer_state', return_value=END):
+                    t, res = drive(w, frame(False, None), t + 0.3, END_HOLD_DRIVE)
+                self.assertEqual(w.games, 1)
+                self.assertEqual(w.stage, IDLE)
+                self.assertFalse(res.finished)
+                self.assertFalse(w.finished)
+                self.assertEqual(w.trigger.stage, IDLE)
+                # следующая игра стартует как обычно, без cooldown/need_fresh
+                self.assertFalse(w.trigger._need_fresh)
+                self.assertLessEqual(w.trigger.retry_cooldown_left, 0.0)
+                t, res2 = start_real(w, t)
+                self.assertEqual(w.stage, GAME)
+                self.assertEqual(res2.stage, GAME)
+                self.assertTrue(w.session.mouse_locked)
+                self.assertFalse(w.finished)
+
+    def test_wait_mode_runs_many_games_automatically_without_stopping(self):
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        t = 0.0
+        for n in range(1, 4):
+            t, res = start_real(w, t)
+            self.assertEqual(w.stage, GAME, n)
+            self.assertEqual(res.stage, GAME, n)
+            self.assertEqual(w.games, n - 1, n)
+            self.assertTrue(w.session.mouse_locked, n)
+            with patch('darkcarnival.watcher.timer_state', return_value=END):
+                t, res = drive(w, frame(False, None), t + 0.3, END_HOLD_DRIVE)
+            self.assertEqual(w.games, n, n)
+            self.assertEqual(w.stage, IDLE, n)
+            self.assertEqual(res.stage, IDLE, n)
+            self.assertFalse(res.finished, n)
+            self.assertFalse(w.finished, n)
+            self.assertEqual(w.trigger.stage, IDLE, n)
+            self.assertFalse(w.trigger._need_fresh, n)
+            self.assertLessEqual(w.trigger.retry_cooldown_left, 0.0, n)
+            self.assertEqual(w.session.phase, PH_IDLE, n)
+            self.assertFalse(w.session.mouse_locked, n)
+            self.assertFalse(w.session.paused, n)
+        starts = [txt for _, txt in w.log if 'СТАРТ' in txt]
+        ends = [txt for _, txt in w.log if 'ИГРА ЗАКОНЧИЛАСЬ' in txt]
+        self.assertEqual(len(starts), 3)
+        self.assertEqual(len(ends), 3)
+        # и после третьей игры четвёртая стартует так же автоматически
+        t, res = start_real(w, t)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(w.games, 3)
+        self.assertFalse(w.finished)
+        self.assertEqual(len([txt for _, txt in w.log if 'СТАРТ' in txt]), 4)
+
+    def test_finished_session_outside_game_resets_to_wait(self):
+        # Защита от «мёртвой» сессии: если сессия завершилась, пока watcher не
+        # в GAME, в wait она заменяется новой, а не блокирует следующую игру.
+        w = make_watcher(after_game='wait', lock_mouse=True)
+        old = w.session
+        old._finish('внешнее завершение')
+        self.assertEqual(w.stage, IDLE)
+        res = w.update(frame(False, None), 0.1)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+        self.assertIsNot(w.session, old)
+        self.assertFalse(w.session.finished)
+        self.assertEqual(w.stage, IDLE)
+        self.assertEqual(res.stage, IDLE)
+        self.assertFalse(res.finished)
+        self.assertFalse(w.finished)
+        self.assertEqual(w.trigger.stage, IDLE)
+        # следующая игра стартует без ограничений
+        t, res2 = start_real(w, 0.2)
+        self.assertEqual(w.stage, GAME)
+        self.assertEqual(res2.stage, GAME)
+        self.assertEqual(w.games, 1)
+
+    def test_finished_session_outside_game_exit_mode_finishes(self):
+        w = make_watcher(after_game='exit', lock_mouse=True)
+        old = w.session
+        old._finish('внешнее завершение')
+        res = w.result()
+        self.assertTrue(w.finished)
+        self.assertTrue(res.finished)
+        self.assertEqual(w.games, 1)
+        self.assertIs(w.last_game, old)
+
 
 if __name__ == '__main__':
     unittest.main()

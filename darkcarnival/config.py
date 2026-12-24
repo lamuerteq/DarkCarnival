@@ -45,6 +45,25 @@ DISPLAY_MODE_LABELS = {
 }
 DEFAULT_DISPLAY_MODE = 'both'
 
+AFTER_GAME_MODES = ('wait', 'exit', 'menu')
+DEFAULT_AFTER_GAME = 'wait'
+
+
+def _after_game_mode(cfg):
+    """Режим после игры из конфига; неизвестный/отсутствующий -> 'wait'.
+
+    'wait' — после игры снова ждать следующую мини-игру (поведение по
+    умолчанию). Битое значение (None, '', 'bogus', 'WAIT ' и т.п.) не должно
+    молча останавливать живой режим: трактуем его как 'wait'.
+    """
+    try:
+        mode = cfg.get('after_game') if cfg is not None else None
+    except Exception:
+        mode = None
+    if isinstance(mode, str):
+        mode = mode.strip().lower()
+    return mode if mode in AFTER_GAME_MODES else DEFAULT_AFTER_GAME
+
 
 def _display_mode(cfg):
     """Режим отображения из конфига; неизвестный/отсутствующий -> 'both'."""
@@ -118,6 +137,9 @@ def _apply_loaded(cfg, data):
     for k in cfg:
         if k in data and k != 'version':
             cfg[k] = data[k]
+    # Неизвестный/пустой after_game (в т.ч. null из старого файла) — это wait:
+    # живой режим не должен останавливаться после первой же игры.
+    cfg['after_game'] = _after_game_mode(cfg)
     if int(data.get('version', 1) or 1) < 3:
         # v1.2: фоновый режим — после игры ждать следующую; блокировка
         # начинается раньше (со смены таймера), поэтому предел 30 с.

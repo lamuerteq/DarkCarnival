@@ -10,7 +10,7 @@ import numpy as np
 from darkcarnival import config, console
 from darkcarnival.main import (
     LiveRunner, TRACKED_PHASES, TRACKER_MIN_INTERVAL_S,
-    _update_check_start, _update_notice,
+    _live_should_finish, _update_check_start, _update_notice,
 )
 from darkcarnival.session import (
     DROP, IDLE as PH_IDLE, OPENING, REVEAL, SETTLED, SHUFFLE,
@@ -116,6 +116,8 @@ class LiveControlTests(unittest.TestCase):
         with patch('darkcarnival.main.time.monotonic', return_value=71):
             runner.maintenance()
         self.assertTrue(runner.result.finished)
+        self.assertTrue(runner.live_done())
+        self.assertTrue(runner.watcher.finished)
 
     def test_fallback_close_in_wait_mode_returns_to_idle(self):
         runner = self.make()
@@ -126,6 +128,50 @@ class LiveControlTests(unittest.TestCase):
         self.assertFalse(runner.result.finished)
         self.assertEqual(runner.stage, 'idle')
         self.assertFalse(runner.session.mouse_locked)
+        self.assertFalse(runner.live_done())
+        self.assertFalse(runner.watcher.finished)
+        # В wait конец игры никогда не считается завершением наблюдения.
+        self.assertFalse(_live_should_finish(runner.cfg, runner))
+        # Сессия заменена новой — можно принимать следующую игру.
+        self.assertEqual(runner.watcher.games, 1)
+        self.assertEqual(runner.watcher.trigger.stage, 'idle')
+        self.assertFalse(runner.watcher.trigger._need_fresh)
+        self.assertLessEqual(runner.watcher.trigger.retry_cooldown_left, 0.0)
+
+    def test_wait_mode_stale_finished_session_recovers_on_maintenance(self):
+        # Сессия завершилась «снаружи» (например, таймер без кадров), а в
+        # runner.result мог остаться старый finished=True: maintenance обязан
+        # вернуть watcher в ожидание, а не оставить live завершённым.
+        runner = self.make()
+        runner.watcher.stage = GAME
+        old = runner.session
+        old._finish('внешнее завершение')
+        runner.result = old.result()
+        self.assertTrue(runner.result.finished)
+        with patch('darkcarnival.main.os.name', 'nt'), \
+                patch('darkcarnival.main.time.monotonic', return_value=10):
+            runner.maintenance()
+        self.assertFalse(runner.result.finished)
+        self.assertEqual(runner.stage, 'idle')
+        self.assertIsNot(runner.session, old)
+        self.assertFalse(runner.session.finished)
+        self.assertEqual(runner.watcher.games, 1)
+        self.assertFalse(runner.live_done())
+        self.assertFalse(_live_should_finish(runner.cfg, runner))
+
+    def test_live_should_finish_in_wait_ignores_finished_flags(self):
+        runner = self.make()
+        runner.result.finished = True
+        runner.watcher.finished = True
+        self.assertFalse(_live_should_finish(runner.cfg, runner))
+        self.assertFalse(_live_should_finish({'after_game': 'bogus'}, runner))
+        self.assertTrue(_live_should_finish({'after_game': 'exit'}, runner))
+        self.assertTrue(_live_should_finish({'after_game': 'menu'}, runner))
+        # после возврата флага watcher.finished=False решает watcher, а не
+        # устаревший runner.result.finished
+        runner.watcher.finished = False
+        runner.result.finished = True
+        self.assertFalse(_live_should_finish({'after_game': 'exit'}, runner))
 
     def test_f8_while_waiting_does_not_pause_watching(self):
         runner = self.make()

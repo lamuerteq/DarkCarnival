@@ -1,15 +1,18 @@
-"""Фоновый запуск: боковая панель «ИГРА В ЯЩИКИ» и табличка таймера «САЙДШОУ N».
+"""Фоновый запуск: боковая панель «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» и табличка таймера «САЙДШОУ N».
 
 Только пиксели экрана. Координаты интерфейса Dota считаются от высоты кадра
 (интерфейс масштабируется по высоте): панель привязана к левому краю,
 табличка таймера — к центру сверху. Эталон — кадр 1440x810.
 
+Панель мини-игры распознаётся в русском («ИГРА В ЯЩИКИ») и английском
+(«MYSTERY SHUFFLE») интерфейсе: раскладка ленты и шрифт те же, отличается текст.
+
 Состояния таблички таймера:
-  DIGITS — маленькая подпись «САЙДШОУ N» сверху + крупные цифры (0:20, 0:45 …);
-  TITLE  — только крупная надпись «САЙДШОУ N», подписи сверху нет:
+  DIGITS — маленькая подпись «SIDESHOW N» сверху + крупные цифры (0:20, 0:45 …);
+  TITLE  — только крупная надпись «SIDESHOW N», подписи сверху нет:
            обратный отсчёт закончился, сейчас покажут лут;
-  END    — подпись «САЙДШОУ N» + широкая надпись «Спасайтесь!»: мини-игра
-           закончилась (наблюдение сворачивается, ждём следующую мини-игру);
+  END    — подпись «SIDESHOW N» + широкая надпись «Спасайтесь!» / «Escape!»:
+           мини-игра закончилась (наблюдение сворачивается, ждём следующую мини-игру);
   OTHER  — не распознано.
 Номер раунда не важен: сравниваем только раскладку текста, не буквы.
 """
@@ -29,9 +32,18 @@ _PANEL_TPL = np.frombuffer(zlib.decompress(base64.b64decode(
 )), dtype=np.uint8).reshape(24, 115).astype(np.float32)
 _TPL_SCALES = {sc: cv2.resize(_PANEL_TPL, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
                for sc in (0.88, 1.0, 1.12)}
+# Серый фрагмент английского заголовка «MYSTERY SHUFFLE» (135x24 px на кадре 1440x810:
+# x 45..179, y 58..81 в ROI 280x220; текст в строках 6..15, как у русского эталона).
+_PANEL_EN_TPL = np.frombuffer(zlib.decompress(base64.b64decode(
+    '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'
+)), dtype=np.uint8).reshape(24, 135).astype(np.float32)
+_EN_TPL_SCALES = {sc: cv2.resize(_PANEL_EN_TPL, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+                  for sc in (0.88, 1.0, 1.12)}
 PANEL_MIN = 0.70          # порог строгой оценки заголовка (чужие заголовки и фон ≤ 0.62)
 _TEXT_TH = 80.0           # «светлый текст»: фон ленты < 62, штрихи букв > 100
 _TEXT_SPLIT = 56          # с этой колонки эталона начинается слово «ЯЩИКИ» (после «ИГРА В»)
+_TEXT_TH_EN = 70.0        # у английской ленты после масштабирования штрихи чуть тусклее
+_EN_SPLIT = 70            # с этой колонки английского эталона начинается слово «SHUFFLE»
 
 
 def _scale(frame):
@@ -46,23 +58,25 @@ def _dice(a, b) -> float:
     return 2.0 * float(np.logical_and(a, b).sum()) / s
 
 
-def panel_score(frame) -> float:
-    """Строгая оценка заголовка «ИГРА В ЯЩИКИ» в левой верхней части кадра.
-
-    Серым шаблоном (TM_CCOEFF_NORMED, масштабы 0.88/1.0/1.12) находим лучшее место,
-    затем сравниваем двоичные маски светлого текста в этом месте: целиком и отдельно
-    слово «ЯЩИКИ». Чужие заголовки с тем же началом «ИГРА В» дают низкое совпадение
-    слова «ЯЩИКИ» и отсекаются. Возвращает минимум из трёх оценок (корреляция,
-    совпадение всего заголовка, совпадение «ЯЩИКИ»); >= PANEL_MIN — панель подтверждена.
-    """
+def _roi_gray(frame):
+    """Левый верхний угол кадра (ROI 280x220 в координатах 1440x810), серый float32."""
     s = _scale(frame)
     roi = frame[int(40 * s):int(260 * s), 0:int(280 * s)]
     if roi.shape[0] < 30 or roi.shape[1] < 120:
-        return 0.0
+        return None
     g = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    g = cv2.resize(g, (280, 220), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return cv2.resize(g, (280, 220), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _title_score(g, scales, th, parts) -> float:
+    """Строгая оценка заголовка по серому ROI 280x220.
+
+    Серым шаблоном (TM_CCOEFF_NORMED, масштабы 0.88/1.0/1.12) находим лучшее место,
+    затем сравниваем двоичные маски светлого текста в этом месте: целиком и отдельно
+    по частям parts (слова заголовка). Возвращает минимум из корреляций и Dice.
+    """
     best, best_t, best_loc = -1.0, None, None
-    for t in _TPL_SCALES.values():
+    for t in scales.values():
         r = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
         _, mx, _, loc = cv2.minMaxLoc(r)
         if mx > best:
@@ -71,11 +85,32 @@ def panel_score(frame) -> float:
         return best
     x, y = best_loc
     h, w = best_t.shape
-    a = best_t > _TEXT_TH
-    b = g[y:y + h, x:x + w] > _TEXT_TH
-    whole = _dice(a, b)
-    word = _dice(a[:, _TEXT_SPLIT:], b[:, _TEXT_SPLIT:])
-    return min(best, whole, word)
+    a = best_t > th
+    b = g[y:y + h, x:x + w] > th
+    scores = [best, _dice(a, b)]
+    for x0, x1 in parts:
+        scores.append(_dice(a[:, x0:x1], b[:, x0:x1]))
+    return min(scores)
+
+
+def panel_score(frame) -> float:
+    """Строгая оценка заголовка панели мини-игры в левой верхней части кадра.
+
+    Понимает русскую панель «ИГРА В ЯЩИКИ» и английскую «MYSTERY SHUFFLE» (та же
+    лента и шрифт). Серый шаблон находит место заголовка, затем двоичные маски
+    светлого текста сравниваются целиком и по словам: у русского заголовка
+    отдельно проверяется «ЯЩИКИ», у английского — оба слова «MYSTERY» и «SHUFFLE».
+    Чужие заголовки с тем же началом/одним словом отсекаются низким Dice.
+    Возвращает лучшую из строгих оценок; >= PANEL_MIN — панель подтверждена.
+    """
+    g = _roi_gray(frame)
+    if g is None:
+        return 0.0
+    ru = _title_score(g, _TPL_SCALES, _TEXT_TH, ((_TEXT_SPLIT, None),))
+    if ru >= PANEL_MIN:
+        return ru
+    en = _title_score(g, _EN_TPL_SCALES, _TEXT_TH_EN, ((0, _EN_SPLIT), (_EN_SPLIT, None)))
+    return max(ru, en)
 
 
 def panel_visible(frame) -> bool:
@@ -83,33 +118,39 @@ def panel_visible(frame) -> bool:
 
 
 def timer_features(frame):
-    """(доля подписи сверху, ширина текста в основной строке px@810, доля тёмного фона)."""
+    """(доля подписи сверху, ширина текста в основной строке px@810, доля тёмного
+    фона, число раздельных групп знаков в основной строке)."""
     h, w = frame.shape[:2]
     s = _scale(frame)
     x0, x1 = int(round(w / 2 - 64 * s)), int(round(w / 2 + 64 * s))
     roi = frame[0:max(1, int(round(44 * s))), max(0, x0):min(w, x1)]
     if roi.size == 0:
-        return 0.0, 0, 0.0
+        return 0.0, 0, 0.0, 0
     roi = cv2.resize(roi, (128, 44), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     m = (hsv[:, :, 2] > 150) & (hsv[:, :, 1] < 120)
     # мелкая подпись тонкая: после масштабирования тускнеет, порог ниже
     label = float(((hsv[2:12, 40:88, 2] > 100) & (hsv[2:12, 40:88, 1] < 120)).mean())
-    cols = np.flatnonzero(m[14:39, 10:118].sum(0) >= 2)
+    cols_on = m[14:39, 10:118].sum(0) >= 2
+    cols = np.flatnonzero(cols_on)
     extent = int(cols[-1] - cols[0]) if len(cols) else 0
+    # цифры «0:45» дают 3–4 группы знаков, слова «Escape!» — 6–7, «Спасайтесь!» — 11
+    glyphs = int(cols_on[0] + (cols_on[1:] & ~cols_on[:-1]).sum()) if cols_on.size else 0
     dark = float((hsv[14:39, 22:106, 2] < 45).mean())
-    return label, extent, dark
+    return label, extent, dark, glyphs
 
 
 def timer_state(frame) -> str:
-    label, extent, dark = timer_features(frame)
+    label, extent, dark, glyphs = timer_features(frame)
+    # Подпись «SIDESHOW N» + «Спасайтесь!» / «Escape!» — мини-игра закончилась.
+    # Английское «Escape!» уже русского «Спасайтесь!» (ширина ~53), поэтому его
+    # отличаем от цифр по числу групп знаков: у цифр 3–4, у слова 6–7.
+    if label >= 0.15 and 46 <= extent <= 118 and dark >= 0.35 and glyphs >= 5:
+        return END
     if label >= 0.15 and 20 <= extent <= 62 and dark >= 0.45:
         return DIGITS
     if label <= 0.04 and 72 <= extent <= 108 and dark >= 0.55:
         return TITLE
-    # «САЙДШОУ N» + широкая надпись «Спасайтесь!» — мини-игра закончилась.
-    if label >= 0.15 and 66 <= extent <= 118 and dark >= 0.35:
-        return END
     return OTHER
 
 
@@ -119,9 +160,9 @@ STAGE_RU = {IDLE: 'ожидание мини-игры', ARMED: 'мини-игр�
 
 
 class GameTrigger:
-    """IDLE → (подтверждённая панель «ИГРА В ЯЩИКИ») → ARMED → старт.
+    """IDLE → (подтверждённая панель «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE») → ARMED → старт.
 
-    Старт — когда на одном и том же кадре подтверждена панель «ИГРА В ЯЩИКИ»
+    Старт — когда на одном и том же кадре подтверждена панель мини-игры
     и табличка показывает TITLE (цепочка из TITLE_ON кадров). Цифры обратного
     отсчёта перед TITLE не требуются: при раннем старте (игроки встали на кнопки)
     отсчёт может мелькнуть <0.2 с или не появиться вовсе.
@@ -191,7 +232,7 @@ class GameTrigger:
                 self._digits_t = t
                 self._title_n = 0
             elif st == TITLE:
-                # Панель «ИГРА В ЯЩИКИ» на этом же кадре. Цифры обратного отсчёта
+                # Панель мини-игры на этом же кадре. Цифры обратного отсчёта
                 # НЕ обязательны: игроки могут запустить мини-игру раньше (став на
                 # кнопки), тогда отсчёт мелькает <0.2 с или не показывается вовсе.
                 if not panel_checked:
@@ -207,7 +248,7 @@ class GameTrigger:
                 else:
                     self._title_n = 0
             else:
-                # END («Спасайтесь!») и OTHER не запускают игру; TITLE после них
+                # END («Спасайтесь!» / «Escape!») и OTHER не запускают игру; TITLE после них
                 # может быть началом следующей мини-игры (в т.ч. без отсчёта).
                 self._title_n = 0
                 self._digits_n = 0

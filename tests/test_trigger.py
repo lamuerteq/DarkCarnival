@@ -21,6 +21,8 @@ def frame(panel=True, timer='timer_digits', size=None):
     f = np.full((810, 1440, 3), 18, np.uint8)
     if isinstance(panel, np.ndarray):
         f[40:260, 0:280] = panel
+    elif isinstance(panel, str):
+        f[40:260, 0:280] = _img(panel)
     else:
         f[40:260, 0:280] = _img('panel_tl.jpg' if panel else 'no_panel.jpg')
     if timer:
@@ -57,6 +59,43 @@ def panel_wrong_word():
     p = panel_without_title_word()
     src = p[_TITLE_Y + 5:_TITLE_Y + 23, _TITLE_X + 7:_TITLE_X + 55].copy()
     p[_TITLE_Y + 5:_TITLE_Y + 23, _WORD_X + 6:_WORD_X + 6 + src.shape[1]] = src
+    return p
+
+
+# Английский заголовок «MYSTERY SHUFFLE» в ROI 280x220 (кадр 1440x810): эталон
+# 135x24 в точке (45, 58); текст в строках 64..73: «MYSTERY» — колонки 52..112,
+# «SHUFFLE» — колонки 117..172 (проверяется отдельно, как «ЯЩИКИ» у русского).
+_EN_TITLE_Y = 62
+_EN_WORD_X = 115
+_EN_TITLE_END = 180
+
+
+def _en_ribbon_bg(panel):
+    """Цвет тёмной английской ленты над заголовком (без светлых букв)."""
+    return tuple(int(v) for v in np.median(panel[60:64, 60:170].reshape(-1, 3), axis=0))
+
+
+def panel_en_without_word():
+    """Английская панель «MYSTERY ...»: слово «SHUFFLE» затёрто цветом ленты."""
+    p = _img('panel_en.jpg').copy()
+    p[_EN_TITLE_Y:_EN_TITLE_Y + 14, _EN_WORD_X - 1:_EN_TITLE_END] = _en_ribbon_bg(p)
+    return p
+
+
+def panel_en_wrong_word():
+    """Английская панель «MYSTERY MYSTERY»: вместо «SHUFFLE» вклеено «MYSTERY»."""
+    p = panel_en_without_word()
+    src = p[_EN_TITLE_Y:_EN_TITLE_Y + 14, 50:114].copy()      # слово «MYSTERY»
+    p[_EN_TITLE_Y:_EN_TITLE_Y + 14, _EN_WORD_X:_EN_WORD_X + src.shape[1]] = src
+    return p
+
+
+def panel_en_wrong_first_word():
+    """Английская панель «SHUFFLE SHUFFLE»: первое слово заменено на «SHUFFLE»."""
+    p = _img('panel_en.jpg').copy()
+    p[_EN_TITLE_Y:_EN_TITLE_Y + 14, 46:_EN_WORD_X] = _en_ribbon_bg(p)
+    src = p[_EN_TITLE_Y:_EN_TITLE_Y + 14, 115:173].copy()     # слово «SHUFFLE»
+    p[_EN_TITLE_Y:_EN_TITLE_Y + 14, 50:50 + src.shape[1]] = src
     return p
 
 
@@ -98,6 +137,45 @@ class PixelTests(unittest.TestCase):
             self.assertEqual(trigger.timer_state(frame(timer='timer_digits', size=size)), DIGITS, size)
             self.assertEqual(trigger.timer_state(frame(timer='timer_title', size=size)), TITLE, size)
             self.assertEqual(trigger.timer_state(frame(timer='timer_end', size=size)), END, size)
+
+    def test_english_panel_found_and_scored(self):
+        # английский интерфейс: та же лента с заголовком «MYSTERY SHUFFLE»
+        for size in (None, (1920, 1080), (1280, 720), (2560, 1440)):
+            f = frame('panel_en.jpg', size=size)
+            self.assertTrue(trigger.panel_visible(f), size)
+            self.assertGreaterEqual(trigger.panel_score(f), trigger.PANEL_MIN, size)
+
+    def test_english_prefix_only_title_rejected(self):
+        # «MYSTERY» на месте, а «SHUFFLE» нет — это не наша мини-игра
+        f = frame(panel_en_without_word())
+        self.assertFalse(trigger.panel_visible(f))
+        self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN)
+
+    def test_english_wrong_mini_game_title_rejected(self):
+        # «MYSTERY MYSTERY» и «SHUFFLE SHUFFLE»: одно слово на месте, второе чужое
+        for panel in (panel_en_wrong_word(), panel_en_wrong_first_word()):
+            f = frame(panel)
+            self.assertFalse(trigger.panel_visible(f))
+            self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN)
+            for size in ((1920, 1080), (1280, 720), (2560, 1440)):
+                self.assertFalse(trigger.panel_visible(frame(panel, size=size)), size)
+                self.assertTrue(trigger.panel_visible(frame('panel_en.jpg', size=size)), size)
+
+    def test_unrelated_real_panel_rejected(self):
+        # настоящая чужая панель «OBJECTIVES» из английской записи
+        for size in (None, (1920, 1080), (1280, 720), (2560, 1440)):
+            f = frame('panel_other.jpg', size=size)
+            self.assertFalse(trigger.panel_visible(f), size)
+            self.assertLess(trigger.panel_score(f), trigger.PANEL_MIN, size)
+
+    def test_english_timer_states(self):
+        # «Escape!» — узкое END (ширина как у цифр), отличается числом групп знаков
+        self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_digits_en')), DIGITS)
+        self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_end_en')), END)
+        for size in (None, (1920, 1080), (1280, 720), (2560, 1440)):
+            self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_end_en', size=size)), END, size)
+            self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_digits_en', size=size)), DIGITS, size)
+            self.assertEqual(trigger.timer_state(frame('panel_en.jpg', timer='timer_title', size=size)), TITLE, size)
 
 
 def run(seq, dt=0.05, g=None, start=0.0):
@@ -240,6 +318,45 @@ class TriggerTests(unittest.TestCase):
         g = GameTrigger()
         checks = sum(1 for i in range(600) if g.due(i / 60) and g.update(frame(False, None), i / 60) is None)
         self.assertLessEqual(checks, 21)            # 10 с при 60 к/с → ~2 проверки в секунду
+
+    # --- английский интерфейс: панель «MYSTERY SHUFFLE» -----------------
+    def test_english_countdown_then_title_starts(self):
+        g, ev = run([(2.0, frame('panel_en.jpg', 'timer_digits')),
+                     (1.0, frame('panel_en.jpg', 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertLess(ev[1][0] - 2.0, 0.35)
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_english_title_without_countdown_starts(self):
+        # ранний старт в английском интерфейсе: панель + TITLE, цифр отсчёта не было
+        g, ev = run([(4.0, frame('panel_en.jpg', 'timer_title'))])
+        self.assertEqual([e for _, e in ev], ['armed', 'start'])
+        self.assertEqual(g.stage, trigger.GAME)
+
+    def test_english_wrong_mini_game_never_arms_or_starts(self):
+        for panel in (panel_en_without_word(), panel_en_wrong_word(), panel_en_wrong_first_word()):
+            g, ev = run([(2.0, frame(panel, 'timer_digits_en')),
+                         (1.0, frame(panel, 'timer_title'))])
+            self.assertEqual(ev, [])
+            self.assertEqual(g.stage, trigger.IDLE)
+
+    def test_english_unrelated_panel_never_arms(self):
+        g, ev = run([(3.0, frame('panel_other.jpg', 'timer_digits')),
+                     (3.0, frame('panel_other.jpg', 'timer_title'))])
+        self.assertEqual(ev, [])
+        self.assertEqual(g.stage, trigger.IDLE)
+
+    def test_english_end_does_not_start_but_next_title_starts(self):
+        # «Escape!» — это END, а не DIGITS: сама по себе не старт; следующая игра
+        # (панель + TITLE без отсчёта) стартует
+        g, ev = run([(2.0, frame('panel_en.jpg', 'timer_digits_en')),
+                     (2.0, frame('panel_en.jpg', 'timer_end_en'))])
+        self.assertEqual([e for _, e in ev], ['armed'])
+        self.assertEqual(g.stage, trigger.ARMED)
+        self.assertEqual(g.timer, END)
+        _, ev2 = run([(1.0, frame('panel_en.jpg', 'timer_title'))], g=g, start=4.0)
+        self.assertEqual([e for _, e in ev2], ['start'])
+        self.assertEqual(g.stage, trigger.GAME)
 
 
 if __name__ == '__main__':

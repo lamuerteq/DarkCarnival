@@ -1,6 +1,6 @@
 # Dark Carnival — трекер «Игры в ящики»
 
-Windows · `DarkCarnival.exe` или Python 3.10+ · русский интерфейс
+Windows · `DarkCarnival.exe` или Python 3.10+ · русский и английский интерфейс
 
 Запоминает **сердце и большие мешки по 500**, следит за ними во время
 перемешивания и показывает **топ-3 выбора** в отдельном окне-сетке 4×6 и/или
@@ -95,13 +95,16 @@ ESP-оверлея и захвата по-прежнему нужен безра
    и ждёт; весь экран не сканирует) и захватывает только клиентскую область
    окна. Пока Dota 2 не на переднем плане или свёрнута, анализ не идёт, мышь
    свободна, схема скрыта.
-2. В ожидании ищет слева панель **«ИГРА В ЯЩИКИ»**; сетка скрыта. Проверяется
-   весь текст заголовка (бинарная маска текста + слово «ЯЩИКИ»), а не только лента.
-3. Старт — только когда **в одном и том же кадре** панель «ИГРА В ЯЩИКИ» видна
-   **и** верхний таймер сменился с обратного отсчёта (цифры, «САЙДШОУ N» + `0:20`)
-   на одну надпись **«САЙДШОУ N»**. Запасного старта по показу лута нет: рабочий
-   стол, табло после игры, другие мини-игры («ЗА КУЛИСАМИ», «ЗАДАНИЯ»),
-   английский клиент и прочие случайные экраны не запускают трекер и не
+2. В ожидании ищет слева панель **«ИГРА В ЯЩИКИ»** (русский интерфейс) или
+   **«MYSTERY SHUFFLE»** (английский); сетка скрыта. Проверяется весь текст
+   заголовка (бинарная маска текста + слово «ЯЩИКИ» / оба слова «MYSTERY» и
+   «SHUFFLE»), а не только лента.
+3. Старт — только когда **в одном и том же кадре** панель «ИГРА В ЯЩИКИ» /
+   «MYSTERY SHUFFLE» видна **и** верхний таймер сменился с обратного отсчёта
+   (цифры, «САЙДШОУ N» / «SIDESHOW N» + `0:20`) на одну надпись
+   **«САЙДШОУ N» / «SIDESHOW N»**. Запасного старта по показу лута нет: рабочий
+   стол, табло после игры, другие мини-игры («ЗА КУЛИСАМИ», «ЗАДАНИЯ» /
+   «OBJECTIVES») и прочие случайные экраны не запускают трекер и не
    блокируют мышь.
 4. В момент старта начинается сессия с показа лута; мышь блокируется, если
    блокировка включена.
@@ -111,7 +114,8 @@ ESP-оверлея и захвата по-прежнему нужен безра
    исчезли.
 6. Смотри топ-3 на сетке и выбирай ящики сам. Открытые ящики вычёркиваются;
    низкая уверенность отмечается, а не выдаётся за точный ответ.
-7. Когда сверху появляется «САЙДШОУ N» + **«Спасайтесь!»**, сессия завершается,
+7. Когда сверху появляется «САЙДШОУ N» + **«Спасайтесь!»** (в английском
+   интерфейсе — «SIDESHOW N» + **«Escape!»**), сессия завершается,
    сетка скрывается, и трекер снова ждёт следующую мини-игру (в режиме `wait`).
    Игра также завершается, если поле опустело или открывается; ждать исчезновения
    левой панели не нужно.
@@ -153,7 +157,7 @@ ESP-оверлея и захвата по-прежнему нужен безра
 
 Схема всегда поверх окон. Windows 10 2004+ позволяет исключать её из захвата;
 если консоль предупреждает, что это не удалось, вынеси сетку за пределы поля.
-Распознавание рассчитано на русский интерфейс и обычный масштаб 16:9; калибровка
+Распознавание рассчитано на русский и английский интерфейс и обычный масштаб 16:9; калибровка
 в меню убрана и при другом масштабе/разрешении выполняется только вручную через
 `client_w`, `client_h`, `corners` в `config.json` (для разработчиков) — не
 полагайся на результат вслепую.
@@ -232,10 +236,10 @@ ESP-оверлея и захвата по-прежнему нужен безра
 (обратный отсчёт, конец игры, нет панели) не запускают ни игру, ни блокировку.
 
 Старт в фоновом режиме требует совпадения **в одном кадре** подтверждённой
-панели «ИГРА В ЯЩИКИ» и смены верхнего таймера с цифр на «САЙДШОУ N»; запасного
-старта по луту нет. Рабочий стол, табло после игры, другие мини-игры
-(«ЗА КУЛИСАМИ», «ЗАДАНИЯ») и английский клиент трекер не запускают и мышь не
-блокируют.
+панели «ИГРА В ЯЩИКИ» / «MYSTERY SHUFFLE» и смены верхнего таймера с цифр на
+«САЙДШОУ N» / «SIDESHOW N»; запасного старта по луту нет. Рабочий стол, табло
+после игры, другие мини-игры («ЗА КУЛИСАМИ», «ЗАДАНИЯ» / «OBJECTIVES») трекер
+не запускают и мышь не блокируют.
 
 Для сообщения об ошибке приложи журнал консоли, время проблемного момента,
 разрешение, способ захвата (`capture`) и `config.json` без личных данных.
@@ -264,11 +268,12 @@ ESP-оверлея и захвата по-прежнему нужен безра
 **`comtypes ... access violation`?** Выбора захвата в меню больше нет: установи
 `"capture": "mss"` в `config.json` и перезапусти трекер.
 
-**Трекер не стартует на мини-игре?** Старт срабатывает только для русской «Игры
-в ящики», когда в одном кадре видна панель «ИГРА В ЯЩИКИ» и верхний таймер
-«САЙДШОУ N» сменился с цифр на одну надпись. Другие мини-игры («ЗА КУЛИСАМИ»,
-«ЗАДАНИЯ»), английский клиент, табло после игры и рабочий стол трекер не
-запускают. Также проверь, что Dota 2 — активное окно на переднем плане.
+**Трекер не стартует на мини-игре?** Старт срабатывает только для «Игры в ящики»
+(русская панель «ИГРА В ЯЩИКИ», английская — «MYSTERY SHUFFLE»), когда в одном
+кадре видна панель и верхний таймер «САЙДШОУ N» / «SIDESHOW N» сменился с цифр
+на одну надпись. Другие мини-игры («ЗА КУЛИСАМИ», «ЗАДАНИЯ» / «OBJECTIVES»),
+табло после игры и рабочий стол трекер не запускают. Также проверь, что
+Dota 2 — активное окно на переднем плане.
 
 **Другой масштаб или разрешение?** Калибровки в меню больше нет: `client_w`,
 `client_h` и `corners` в `config.json` правятся вручную (для разработчиков);
@@ -292,7 +297,7 @@ Python и повтори `install.bat`. Настройки в `%APPDATA%\DarkCar
 ## Публикация релиза
 
 Пошаговая инструкция: [docs/PUBLISH.md](docs/PUBLISH.md).
-После первого push тег **`v1.2.2`** запускает Windows-тесты на Python 3.12 и 3.13,
+После первого push тег **`v1.2.3`** запускает Windows-тесты на Python 3.12 и 3.13,
 затем сборку exe на 3.13 и публикацию `DarkCarnival.exe` + `DarkCarnival.zip`
 в GitHub Release. Zip — исходники отмеченного тегом коммита.
 Workflow **не проверен до первого push**; до распространения exe проверь его
@@ -313,7 +318,7 @@ crates are visible; it shows ♥ / 500 labels during the shuffle by the current
 tracked map, highlights the top-3 picks after 7 waves, marks low confidence
 with “?” and dims/crosses out opened crates; slots with OTHER/UNKNOWN get only
 a subtle outline. Recognition logic is unchanged (`Session` / `Watcher`).
-Windows (self-contained exe or source with Python 3.10+); Russian UI. Screen pixels only: no game-memory access,
+Windows (self-contained exe or source with Python 3.10+); Russian and English UI. Screen pixels only: no game-memory access,
 injection, auto-clicking or automated input. It only **blocks the user's mouse**
 during reveal/shuffle; **F8 releases immediately**, with a 30-second limit and a
 2-second watchdog.
@@ -327,13 +332,15 @@ is the foreground active window. The console/menu status uses `game_presence`:
 only “не найдено”. Alt-Tabbing away or minimizing skips/pauses
 analysis, releases the mouse and hides the grid; returning resumes observation
 (a mid-game session stays paused until F8). Background start is a strict
-**conjunction in the same frame**: the strictly verified “ИГРА В ЯЩИКИ” side
-panel is visible and the top timer changes from the countdown (digits, “САЙДШОУ N”
-+ 0:20) to the title-only “САЙДШОУ N” phase. There is no loot-based fallback:
-the desktop, post-game scoreboard, other mini-games (“ЗА КУЛИСАМИ”, “ЗАДАНИЯ”)
-and the English client never start tracking or lock the mouse. The session ends
-when the top banner shows “САЙДШОУ N” + “Спасайтесь!” (or the field empties /
-opens), hiding the grid and returning to waiting in `wait` mode.
+**conjunction in the same frame**: the strictly verified side panel is visible —
+“ИГРА В ЯЩИКИ” in the Russian UI or “MYSTERY SHUFFLE” in the English UI (both
+words checked) — and the top timer changes from the countdown (digits,
+“САЙДШОУ N” / “SIDESHOW N” + 0:20) to the title-only phase. There is no
+loot-based fallback: the desktop, post-game scoreboard and other mini-games
+(“ЗА КУЛИСАМИ”, “ЗАДАНИЯ” / “OBJECTIVES”) never start tracking or lock the
+mouse. The session ends when the top banner shows “САЙДШОУ N” + “Спасайтесь!”
+(“SIDESHOW N” + “Escape!” in English) or the field empties / opens, hiding the
+grid and returning to waiting in `wait` mode.
 
 The console menu has four items: **1** — start tracker (background mode),
 **2** — toggle mouse lock, **3** — cycle display mode (window → overlay (ESP) →

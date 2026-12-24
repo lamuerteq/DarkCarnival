@@ -1,0 +1,6 @@
+# Видео, локальные ground truth и manifest.json не коммитим.
+# В репозитории лежат только пример manifest.example.json и этот .gitignore.
+*
+!.gitignore
+!.gitkeep
+!manifest.example.json

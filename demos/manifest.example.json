@@ -1,0 +1,74 @@
+{
+  "videos": [
+    {
+      "id": "ru-pan-ref2",
+      "video": "videos/2026-12-22 15-54-25.mp4",
+      "ground_truth": "../tools/ground_truth_2.json",
+      "expected": {
+        "start": true,
+        "lock": true,
+        "unlock": true,
+        "start_window": [6.0, 6.6],
+        "lock_window": [6.0, 6.6],
+        "unlock_window": [24.7, 25.6]
+      },
+      "camera": "pan+fixed",
+      "split": "dev",
+      "notes": "Эталон 2: камера едет на reveal, русский UI. Окна старта/лока — как в tests/test_reference_videos.py."
+    },
+    {
+      "id": "ru-fixed-ref1",
+      "video": "videos/2026-12-21 17-13-48.mp4",
+      "ground_truth": "../tools/ground_truth.json",
+      "expected": {
+        "start": true,
+        "lock": true,
+        "unlock": true,
+        "finish": true,
+        "lock_window": [1.9, 2.5],
+        "unlock_window": [21.0, 21.8],
+        "finish_window": [34.0, 37.5]
+      },
+      "camera": "fixed",
+      "split": "dev",
+      "notes": "Эталон 1: фиксированная камера, русский UI."
+    },
+    {
+      "id": "en-full-01",
+      "video": "videos/en_full_01.mp4",
+      "ground_truth": "videos/en_full_01.json",
+      "expected": {
+        "start": true,
+        "lock": true,
+        "unlock": true
+      },
+      "camera": "fixed",
+      "split": "dev",
+      "notes": "Английский UI (MYSTERY SHUFFLE / SIDESHOW N / Escape!). Записать и разметить GT."
+    },
+    {
+      "id": "hud-1080p100-probe",
+      "video": "videos/hud_1920x1080_100.mp4",
+      "camera": "fixed",
+      "split": "holdout",
+      "notes": "Без GT и expected — только INFO-сводка; добавь ground_truth, когда разметишь."
+    },
+    {
+      "id": "neg-desktop",
+      "video": "videos/neg_desktop.mp4",
+      "expected": {
+        "start": false,
+        "lock": false
+      },
+      "split": "holdout",
+      "notes": "Рабочий стол или меню: старта и блокировки быть не должно."
+    },
+    {
+      "id": "neg-other-minigame",
+      "video": "videos/neg_other_minigame.mp4",
+      "negative": true,
+      "split": "holdout",
+      "notes": "Другая мини-игра или обычный матч: negative=true = start/lock/unlock/finish false."
+    }
+  ]
+}

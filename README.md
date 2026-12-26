@@ -16,6 +16,16 @@ Screen-vision tracker and ESP overlay for Dota 2's box mini-game.
 
 </div>
 
+## Demo
+
+<div align="center">
+
+![Dark Carnival ESP overlay demo](docs/esp_demo.gif)
+
+*ESP overlay preview on a recorded box mini-game: the tracker decoded all 7 shuffle waves and marked the top-3 picks — the heart and two 500-gold bags.*
+
+</div>
+
 ## Why Dark Carnival
 
 - **Remembers what's easy to miss** — captures the reveal, watches 7 shuffle waves and shows the top-3 boxes: the heart and two 500-gold bags.

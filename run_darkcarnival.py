@@ -94,6 +94,9 @@ def check_ui():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ['--apply-studio-update']:
+        from darkcarnival.install_update import apply_update
+        sys.exit(apply_update(sys.argv[2:]))
     if sys.argv[1:] == ["--self-test"]:
         sys.exit(self_test())
     sys.exit(main(sys.argv[1:] or ["gui"]))

@@ -63,6 +63,10 @@ class IconButton(Control):
             line(18,8,18,18)
             line(14,14,18,18,22,14)
             line(10,19,10,25,26,25,26,19)
+        elif self.glyph=='update':
+            self.create_oval(9,8,27,26,outline=PINK,width=1.5)
+            line(18,22,18,12)
+            line(14,16,18,12,22,16)
         elif self.glyph=='settings':
             points = []
             for j in range(32):

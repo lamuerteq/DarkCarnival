@@ -966,13 +966,14 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
     import tkinter as tk
     from . import ui
     background = True                    # старт всегда по панели и таймеру
-    _update_check_start(cfg)             # фоновая проверка обновлений, не блокирует
+    if not launcher:
+        _update_check_start(cfg)         # Studio ведёт свою фоновую проверку
     notice_printed = False
 
     def show_update_notice():
         """Напечатать уведомление об обновлении один раз, когда оно готово."""
         nonlocal notice_printed
-        if notice_printed:
+        if launcher or notice_printed:
             return False
         notice = _update_notice(cfg)
         if not notice:

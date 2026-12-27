@@ -12,19 +12,20 @@ from .session import PHASE_RU
 from .studio import BG, DIM, TEXT, PANEL, MINT, GOLD, SOFT, EDGE, ROSE as CORAL
 from .studio import clear_page, bind, board, box, button, icon, text
 from .navigation import History, IconButton
+from .studio_updates import StudioUpdates
 
 MODES = [('loot', 'Мешки 500 и сердце'), ('bags', 'Только мешки 500'), ('heart', 'Только сердце')]
 OPTIONS = dict(opacity=100, ui_scale='normal', theme='dark', heart_color='', bag_color='', animations=True, trails=True,
                fade=True, crown=True, diagnostics=False, stabilize_camera=True, rewind=True,
-               auto_calibrate=True, adaptive_fps=True, fps=60, field_profiles={}, use_model=False)
+               auto_calibrate=True, adaptive_fps=True, fps=60, field_profiles={}, use_model=False, auto_install=True)
 PREFS = ('version', 'marker_mode', 'display_mode', 'lock_mouse', 'grid_x', 'grid_y',
-         'record_errors', 'binds', *OPTIONS)
+         'record_errors', 'check_updates', 'binds', *OPTIONS)
 
 
 def settings(path):
     cfg = config.default_config()
     cfg.update(OPTIONS, studio=True, binds=dict(hotkeys.DEFAULTS), marker_mode='loot',
-               display_mode='overlay', lock_mouse=False, check_updates=False, record_errors=True)
+               display_mode='overlay', lock_mouse=False, record_errors=True)
     try:
         saved = json.loads(path.read_text(encoding='utf8'))
     except (OSError, ValueError):
@@ -37,6 +38,7 @@ def settings(path):
         cfg['display_mode'] = 'both'
     cfg['record_errors'] = saved.get('record_errors', True) is True
     cfg['lock_mouse'] = saved.get('lock_mouse') is True
+    cfg['check_updates'] = saved.get('check_updates') is not False
     for k in ('grid_x', 'grid_y'):
         if isinstance(saved.get(k), int):
             cfg[k] = saved[k]
@@ -64,6 +66,7 @@ class Launcher:
         self.stop_live = self.job = None
         self.apply_live = self.runner = self.preferences = self.tray = None
         self.last = self.board_key = None
+        self.updates = StudioUpdates(root, self.update_changed)
         root.title(f'Dark Carnival Studio {__version__}')
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -80,6 +83,8 @@ class Launcher:
                              ('<Escape>',self.escape), ('<Control-s>',self.save_page), ('<Control-Tab>',self.cycle)):
             root.bind(seq, lambda _, command=command: command() or 'break')
         self.refresh()
+        self.updates.configure(self.cfg['check_updates'],self.cfg['auto_install'])
+        root.bind('<Destroy>', lambda e: self.updates.close() if e.widget is root else None, add='+')
 
     def build_toolbar(self):
         from .preferences import dark_caption
@@ -104,6 +109,7 @@ class Launcher:
         items = ((199,'back','Назад  ·  Alt+←',lambda: self.step(-1),lambda: self.navigation.available(-1)),
                  (237,'forward','Вперёд  ·  Alt+→',lambda: self.step(1),lambda: self.navigation.available(1)),
                  (275,'home','На главную',lambda: self.go('home'),lambda: self.navigation.current!='home'),
+                 (806,'update','Доступна новая версия',self.open_updates,lambda: self.updates.available),
                  (850,'settings','Настройки',self.open_preferences,lambda: True),
                  (900,'tray','Свернуть в системный трей',self.to_tray,lambda: True))
         for x,glyph,description,action,enabled in items:
@@ -111,6 +117,8 @@ class Launcher:
                            selected=lambda g=glyph: g=='settings' and self.navigation.current!='home')
             b.place(x=x,y=14)
             self.toolbar_buttons.append(b)
+            if glyph == 'update':
+                self.update_button = b
         self.root.bind('<Map>',lambda e: dark_caption(self.root) if e.widget is self.root else None,add='+')
         self.update_toolbar()
 
@@ -130,6 +138,15 @@ class Launcher:
                                      fill=DIM if self.hint or not self.running else MINT)
         for b in self.toolbar_buttons:
             b.paint()
+        if self.updates.available:
+            self.update_button.place(x=806,y=14)
+        else:
+            self.update_button.place_forget()
+
+    def update_changed(self):
+        self.update_toolbar()
+        if self.preferences is not None:
+            self.preferences.update_status()
 
     def settings_panel(self):
         if self.preferences is None:
@@ -302,6 +319,10 @@ class Launcher:
             self.go(panel.last_page)
         self.body.focus_force()
 
+    def open_updates(self):
+        from .preferences import UPDATES_PAGE
+        self.go(UPDATES_PAGE)
+
     def to_tray(self):
         if self.tray:
             if self.tray.ready:
@@ -380,7 +401,17 @@ class Launcher:
             self.refresh()
             self.message(*info)
 
-    def close(self):
+    def restart_for_update(self):
+        if self.updates.install(restart=True):
+            self.close(install=False)
+        else:
+            self.updates.download_error = 'Не удалось запустить установку. Можно открыть релиз вручную.'
+            self.update_changed()
+
+    def close(self, *, install=True):
+        if install and self.cfg['check_updates'] and self.cfg['auto_install'] and not self.closing:
+            self.updates.install()
+        self.updates.close()
         if self.tray:
             self.tray.close()
             self.tray = None

@@ -4,6 +4,10 @@ All notable changes to Dark Carnival. Format based on [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [2.0.1]
+
+- Added automatic release checks, verified background downloads and installation on exit for the Windows executable, with separate switches and a restart option.
+
 ## [2.0.0]
 
 - Dark Carnival Studio: tracker and settings in one window, with navigation history, editable hotkeys and a system tray icon.

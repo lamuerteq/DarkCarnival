@@ -11,7 +11,7 @@ import threading
 import cv2
 from PIL import Image, ImageTk
 
-from . import hotkeys, overlay, telemetry, visual, vision
+from . import __version__, hotkeys, install_update, overlay, telemetry, visual, vision
 from .crate_tracker import TrackerState
 from .session import Result
 from .studio import BG, DIM, EDGE, GOLD, MINT, PANEL, ROSE, SOFT, TEXT, text
@@ -23,7 +23,9 @@ PAGES = (
     ('Распознавание', '◎', 'Захват кадров, компенсация камеры и калибровка поля.'),
     ('Статистика', '▤', 'Отчёты последних раундов и качество захвата.'),
     ('Модель', '✦', 'Локальное обучение на проверенной разметке.'),
+    ('Обновления', '↑', 'Версия Studio и проверка новых релизов.'),
 )
+UPDATES_PAGE = len(PAGES)-1
 
 
 def dark_caption(win):
@@ -71,7 +73,7 @@ class Preferences:
         self.subtitle = self.label(layout, '', 12, DIM)
         self.subtitle.place(x=198, y=41)
         for i, ((title, glyph, _), build) in enumerate(zip(PAGES, (self.visual_tab, self.key_tab,
-                                          self.engine_tab, self.history_tab, self.model_tab))):
+                                          self.engine_tab, self.history_tab, self.model_tab, self.updates_tab))):
             b = Button(side, title, lambda i=i: self.app.go(i), 155, 42, icon=glyph,
                        selected=lambda i=i: self.current == i)
             b.place(x=10, y=47+i*48)
@@ -110,6 +112,8 @@ class Preferences:
             b.paint()
         if title == 'Статистика':
             self.paint_history(reset=True)
+        elif page == UPDATES_PAGE:
+            self.update_status()
 
     def cycle(self):
         self.app.go((self.last_page+1) % len(self.tabs))
@@ -496,6 +500,34 @@ class Preferences:
         self.model_status = self.label(train,'',12,MINT,wraplength=697)
         self.model_status.place(x=16,y=179)
 
+    def updates_tab(self, tab):
+        card = self.card(tab,0,0,740,263,'Обновления Studio','GITHUB RELEASES')
+        self.switch_row(card,44,'Проверять при запуске Studio',self.variable('check_updates'),740)
+        self.switch_row(card,81,'Скачивать в фоне и устанавливать при выходе',self.variable('auto_install'),740)
+        self.label(card,f'Установленная версия: {__version__}',12,DIM).place(x=16,y=125)
+        self.update_label = self.label(card,'',13,TEXT,wraplength=690)
+        self.update_label.place(x=16,y=151)
+        Button(card,'Проверить сейчас',self.app.updates.check,width=155).place(x=16,y=208)
+        Button(card,'Открыть релиз ↗',self.app.updates.open_release,width=158).place(x=183,y=208)
+        self.download_button = Button(card,'Скачать обновление',self.app.updates.prepare,width=220,primary=True)
+        self.restart_button = Button(card,'Перезапустить и обновить',self.app.restart_for_update,width=220,primary=True)
+        note = ('Установка не прерывает игру: Studio заменит EXE только после полного выхода.'
+                if install_update.packaged() else 'При запуске из исходников доступны проверка и переход на GitHub. Автоустановка работает в сборке EXE.')
+        self.label(tab,note,12,DIM,wraplength=708).place(x=1,y=282)
+        self.update_status()
+
+    def update_status(self):
+        self.update_label.configure(text=self.app.updates.status(self.app.cfg['check_updates']),
+                                    fg=MINT if self.app.updates.available else TEXT)
+        updates = self.app.updates
+        self.download_button.place_forget()
+        self.restart_button.place_forget()
+        if updates.payload:
+            self.restart_button.place(x=354,y=208)
+        elif (install_update.packaged() and updates.available and updates.download is None
+              and install_update.TAG.fullmatch(updates.info.latest or '')):
+            self.download_button.place(x=354,y=208)
+
     def train(self):
         if self.app.running:
             self.info.set('Для обучения остановите трекер')
@@ -541,6 +573,8 @@ class Preferences:
                 self.app.apply_live(cfg)
             else:
                 self.app.refresh()
+            if any(old[key] != cfg[key] for key in ('check_updates','auto_install')):
+                self.app.updates.configure(cfg['check_updates'],cfg['auto_install'])
             self.info.set('Сохранено • параметры захвата и паузы — при следующем старте')
             self.status.configure(fg=MINT)
         except (ValueError,OSError) as exc:

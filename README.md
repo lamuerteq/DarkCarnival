@@ -20,6 +20,8 @@ On upgrade, the secondary grid is turned off. Re-enable it in Visual settings. T
 
 The gear opens settings inside the main window. Use the arrows or `Alt+←` / `Alt+→` to navigate between sections, and `Ctrl+S` to save.
 
+Studio checks GitHub for a newer stable release at startup. The packaged EXE downloads updates in the background, checks SHA-256, and replaces itself when you exit. Open **Настройки → Обновления** to change either preference or restart to apply a ready update. The executable must be in a writable folder. Upgrading from 2.0.0 requires one manual download.
+
 ![Studio visual settings](docs/studio-settings.png)
 
 <details><summary>In-game overlay demo</summary>

@@ -43,6 +43,55 @@ class BindTests(unittest.TestCase):
 
 
 class StudioOptionsTests(unittest.TestCase):
+    def test_studio_update_toggle_notification_and_manual_check(self):
+        from darkcarnival import updater
+        from darkcarnival.preferences import UPDATES_PAGE
+        from darkcarnival.studio_updates import RELEASES
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config,'data_dir',return_value=tmp):
+            path = Path(tmp)/'studio.json'
+            self.assertTrue(launcher.settings(path)['check_updates'])
+            path.write_text('{"check_updates":false}',encoding='utf8')
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                self.skipTest(str(exc))
+            self.addCleanup(root.destroy)
+            root.withdraw()
+            pending = SimpleNamespace(done=False,info=None)
+            newer = updater.UpdateInfo(current='2.0.0',latest='v9.0.0',available=True,url='https://example.test')
+            with patch.object(launcher.main,'_updates_enabled',return_value=True), \
+                    patch.object(updater,'start_check',return_value=pending) as start:
+                app = launcher.Launcher(root)
+                start.assert_not_called()
+                app.open_updates()
+                form = app.preferences
+                self.assertEqual(app.navigation.current,UPDATES_PAGE)
+                self.assertIn('выключена',form.update_label.cget('text'))
+                toggle = form.vars['check_updates'][0]
+                toggle.set(True)
+                form.save()
+                self.assertTrue(app.updates.checking)
+                self.assertTrue(launcher.settings(path)['check_updates'])
+                toggle.set(False)
+                form.save()
+                self.assertIsNone(app.updates.job)
+                self.assertFalse(app.updates.checking)
+                self.assertFalse(launcher.settings(path)['check_updates'])
+                pending.info, pending.done = newer, True
+                self.assertFalse(app.updates.available)
+                app.updates.check()
+                self.assertEqual(start.call_count,2)
+                root.after_cancel(app.updates.job)
+                app.updates.complete()
+                self.assertTrue(app.updates.available)
+                self.assertIn('v9.0.0',form.update_label.cget('text'))
+                self.assertEqual(app.update_button.winfo_manager(),'place')
+                with patch('darkcarnival.studio_updates.webbrowser.open') as browser:
+                    app.updates.open_release()
+                    browser.assert_called_once_with(f'{RELEASES}/tag/v9.0.0')
+                self.assertFalse(launcher.settings(path)['check_updates'])
+
     def test_preferences_hide_both_legacy_choices_and_persist_explicit_grid(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(config,'data_dir',return_value=tmp):
             file = Path(tmp)/'studio.json'

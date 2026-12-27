@@ -1,5 +1,7 @@
 """Regression tests for heart-only mode, motion, capture gaps and the Windows UI."""
 from pathlib import Path
+import io
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -253,10 +255,11 @@ class DesktopTests(unittest.TestCase):
                 self.assertIsNone(app.job)
             with patch.object(main,'_dota_window',return_value=(5,(0,0,640,480))), \
                     patch.object(main.capture,'window_active',return_value=False), \
-                    patch.object(main.LiveRunner,'start'), patch.object(main,'_runner_dead',return_value=False):
+                    patch.object(main.LiveRunner,'start'), patch.object(main,'_runner_dead',return_value=False), \
+                    io.TextIOWrapper(io.BytesIO(),encoding='cp1252') as stdout, patch.object(sys,'stdout',stdout):
                 self.root.after(110,app.toggle)
                 app.toggle()
                 self.assertFalse(app.running)
                 self.assertIsNone(app.stop_live)
                 self.assertTrue(self.root.winfo_exists())
-                self.assertEqual(app.last[0],'Трекер выключен')
+                self.assertEqual(app.last[0],'Трекер выключен',app.last[1])

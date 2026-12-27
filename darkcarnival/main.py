@@ -76,7 +76,7 @@ def _log_printer(src):
             t, txt = log[state['n']]
             state['n'] += 1
             get_logger().info('[t=%.3f] %s', t, txt)
-            print(console.safe(console.log_line(t, txt)), flush=True)
+            console.print_line(console.log_line(t, txt))
     return flush
 
 
@@ -202,7 +202,7 @@ class LiveRunner:
         from .inputlock import MouseLock
         self.inputlock = MouseLock(enabled=cfg.get('lock_mouse', True),
                                    max_lock_s=cfg.get('max_mouse_lock_s', 30),
-                                   pause_vk=hotkeys.parse(self.keys['pause'])[2])
+                                   pause_vk=hotkeys.parse(self.keys['pause'])[2], logger=console.print_line)
         self.tracker = None
         self.tracker_state = None
         if track_crates:
@@ -721,7 +721,7 @@ def _wait_for_dota_window(cfg, poll_s=0.4):
         presence = _presence_only(cfg)
         if presence != last:
             last = presence
-            print(f'{_startup_wait_line(presence)} (Ctrl+C — выход)', flush=True)
+            console.print_line(f'{_startup_wait_line(presence)} (Ctrl+C — выход)')
         time.sleep(poll_s)
         hwnd, region = _dota_window(cfg)
     return hwnd, region
@@ -951,8 +951,8 @@ def _run_live_until_stopped(cfg, run=None, sleep=None, pause_s=LIVE_RESUME_PAUSE
             return action
         if _after_game_mode(cfg) != 'wait':
             return 'menu'
-        print(f'  {C_DIM}наблюдение прервалось — автоматически продолжаю ждать '
-              f'следующую игру…{C_R}', flush=True)
+        console.print_line(f'  {C_DIM}наблюдение прервалось — автоматически продолжаю ждать '
+                           f'следующую игру…{C_R}')
         sleep(pause_s)
 
 
@@ -980,7 +980,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
         notice_printed = True
         line = console.update_line(notice)
         if line:
-            print(line, flush=True)
+            console.print_line(line)
         return True
 
     show_update_notice()
@@ -991,19 +991,19 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
     hwnd, region = window or _wait_for_dota_window(cfg)
     show_update_notice()
     l, t, w, h = region
-    print(f'{C_OK}Окно Dota 2 найдено:{C_R} {w}x{h} в ({l},{t})')
-    print(f'Захват: только окно Dota 2 ({capture.backend_name()}).  {C_A}F8{C_R} — разблокировать мышь и пауза,  '
+    console.print_line(f'{C_OK}Окно Dota 2 найдено:{C_R} {w}x{h} в ({l},{t})')
+    console.print_line(f'Захват: только окно Dota 2 ({capture.backend_name()}).  {C_A}F8{C_R} — разблокировать мышь и пауза,  '
           f'{C_A}Esc{C_R} / Ctrl+C — выход.')
     nb = cfg.get('bursts_per_game', 7)
-    print('Фоновый режим: старт только когда видны панель «ИГРА В ЯЩИКИ» и фаза «САЙДШОУ N» без таймера; '
+    console.print_line('Фоновый режим: старт только когда видны панель «ИГРА В ЯЩИКИ» и фаза «САЙДШОУ N» без таймера; '
           'пока Dota не в фокусе, ничего не читаю. Окно консоли можно свернуть.')
     lock_msg = (f'Мышь блокируется до конца {nb}-й волны. ' if cfg.get('lock_mouse', True)
                 else 'Мышь свободна. ')
-    print(lock_msg
+    console.print_line(lock_msg
           + ('После игры — снова ожидание следующей (трекер не останавливается).'
              if _after_game_mode(cfg) == 'wait'
              else 'После игры — авто-закрытие.'))
-    print('Ход игры:')
+    console.print_line('Ход игры:')
     root = launcher.root if launcher else tk.Tk()
     if not launcher:
         root.withdraw()
@@ -1119,7 +1119,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
         grid_win.place(gx, gy)
         grid_win.win.bind('<Escape>', hide_grid if launcher else stop)
         if os.name == 'nt' and not grid_win.hidden_from_capture:
-            print(f'{C_BAD}Windows не исключил схему из захвата — перенеси её за пределы поля ящиков.{C_R}')
+            console.print_line(f'{C_BAD}Windows не исключил схему из захвата — перенеси её за пределы поля ящиков.{C_R}')
 
     def hide_grid(*_):
         if grid_win is not None:
@@ -1131,7 +1131,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
         close_overlay()
         state['overlay_shown'] = False
         get_logger().warning('ESP-оверлей недоступен: %s', error)
-        print(f'{C_BAD}ESP-оверлей недоступен: {error}{C_R} — включена резервная схема.', flush=True)
+        console.print_line(f'{C_BAD}ESP-оверлей недоступен: {error}{C_R} — включена резервная схема.')
         if grid_win is None:
             create_grid()
         window_mode = True
@@ -1151,7 +1151,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
                 ov.place_region(region)
                 ov.hide()
                 if os.name == 'nt' and not getattr(ov, 'hidden_from_capture', False):
-                    print(f'{C_BAD}Windows не исключил ESP-оверлей из захвата — маркеры могут попасть в кадр.{C_R}')
+                    console.print_line(f'{C_BAD}Windows не исключил ESP-оверлей из захвата — маркеры могут попасть в кадр.{C_R}')
                 overlay = ov
             except Exception as e:
                 if ov is not None:
@@ -1202,7 +1202,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
                 if presence != state.get('missing_presence'):
                     state['missing_presence'] = presence
                     state['missing_notified'] = True
-                    print(f'  {C_DIM}{_missing_wait_text(presence)}{C_R}', flush=True)
+                    console.print_line(f'  {C_DIM}{_missing_wait_text(presence)}{C_R}')
             else:
                 state['missing_notified'] = False
                 state['missing_presence'] = None
@@ -1244,7 +1244,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
                         if state.get('overlay_shown'):
                             overlay.hide()
                             state['overlay_shown'] = False
-                    print(f'  {C_DIM}окно Dota изменилось — наблюдение запущено заново{C_R}', flush=True)
+                    console.print_line(f'  {C_DIM}окно Dota изменилось — наблюдение запущено заново{C_R}')
                 else:
                     if reg != state['region']:
                         grid = _grid_for(cfg, *reg[2:]) if reg[2:] != state['region'][2:] else None
@@ -1271,7 +1271,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
             if err != state.get('cap_err'):
                 state['cap_err'] = err
                 get_logger().warning('Захват остановлен: %s', err)
-                print(f'  {C_DIM}захват остановлен: {err}{C_R}', flush=True)
+                console.print_line(f'  {C_DIM}захват остановлен: {err}{C_R}')
             _drop_runner(state, runner, now=now, retry=True)
         elif state['running']:
             # Фокус проверяем на КАЖДОМ тике (~40 мс), а не раз в 200 мс:
@@ -1279,9 +1279,9 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
             active_now = _window_focus(state['hwnd'])
             transition = _update_active(state, runner, active_now)
             if transition == 'gained':
-                print(f'  {C_DIM}Dota 2 в фокусе — наблюдаю{C_R}', flush=True)
+                console.print_line(f'  {C_DIM}Dota 2 в фокусе — наблюдаю{C_R}')
             elif transition == 'lost':
-                print(f'  {C_DIM}Dota 2 не в фокусе — наблюдение приостановлено{C_R}', flush=True)
+                console.print_line(f'  {C_DIM}Dota 2 не в фокусе — наблюдение приостановлено{C_R}')
 
         if state['running']:
             if time.monotonic() - runner._loop_heartbeat < 0.25:
@@ -1350,7 +1350,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
         cerr = runner.cap.error if state['running'] else None
         if cerr and cerr != state.get('cap_err'):
             state['cap_err'] = cerr
-            print(f'  {C_DIM}захват: {cerr}{C_R}')
+            console.print_line(f'  {C_DIM}захват: {cerr}{C_R}')
         snapshot = getattr(runner, '_snapshot', None) if state['running'] else None
         if isinstance(snapshot, tuple):
             res, positions = snapshot
@@ -1409,7 +1409,7 @@ def run_live(cfg, background=True, *, launcher=None, window=None):
             root.mainloop()
     except KeyboardInterrupt:
         state['explicit_stop'] = True
-        print('\n  Ctrl+C — выхожу, мышь освобождена')
+        console.print_line('\n  Ctrl+C — выхожу, мышь освобождена')
     finally:
         runner.stop()
         close_overlay()
@@ -1469,7 +1469,7 @@ def menu():
     cfg = cfgmod.load(BASE_DIR)
     while True:
         banner(cfg)
-        ch = input('  Выбор: ').strip()
+        ch = input(console.safe('  Выбор: ')).strip()
         try:
             if ch == '1':
                 action = _run_live_until_stopped(cfg)
@@ -1495,13 +1495,13 @@ def menu():
             else:
                 continue
         except KeyboardInterrupt:
-            print('\n  прервано')
+            console.print_line('\n  прервано')
         except Exception as e:
             import traceback
             traceback.print_exc()
-            print(f'{C_BAD}Ошибка: {e}{C_R}')
+            console.print_line(f'{C_BAD}Ошибка: {e}{C_R}')
         cfg = cfgmod.load(BASE_DIR)
-        input(f'\n  {C_DIM}Enter — назад в меню{C_R}')
+        input(console.safe(f'\n  {C_DIM}Enter — назад в меню{C_R}'))
 
 
 def main(argv=None):
@@ -1526,9 +1526,9 @@ def main(argv=None):
         try:
             _run_live_until_stopped(cfg)
         except KeyboardInterrupt:
-            print('\n  Ctrl+C — выход')
+            console.print_line('\n  Ctrl+C — выход')
         return 0
-    print('Использование: python -m darkcarnival.main [live [--background]]')
+    console.print_line('Использование: python -m darkcarnival.main [live [--background]]')
     return 2
 
 

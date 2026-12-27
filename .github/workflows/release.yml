@@ -48,6 +48,13 @@ jobs:
           if ($app.ExitCode -ne 0) { throw "Application self-test failed" }
       - name: Archive tagged source
         run: git archive --format=zip --prefix=DarkCarnival/ --output=DarkCarnival.zip HEAD
+      - name: Write release checksums
+        run: |
+          $files = @('dist/DarkCarnival-Studio-500.exe', 'DarkCarnival.zip')
+          $files | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $_)"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -55,4 +62,5 @@ jobs:
           files: |
             dist/DarkCarnival-Studio-500.exe
             DarkCarnival.zip
+            SHA256SUMS.txt
           fail_on_unmatched_files: true

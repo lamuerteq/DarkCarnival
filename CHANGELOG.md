@@ -10,6 +10,7 @@ All notable changes to Dark Carnival. Format based on [Keep a Changelog](https:/
 - Click-through overlay with adjustable styling, a live preview and a phase and wave HUD. The separate grid is off by default.
 - Improved focus handling, frame recovery, camera compensation and calibration. Unconfirmed positions stay hidden.
 - Local round statistics, incident clips, and an opt-in model trained on annotated recordings.
+- Safe startup and status output on Windows consoles that cannot display Cyrillic.
 
 ## [1.3.1] - 2026-12-25
 

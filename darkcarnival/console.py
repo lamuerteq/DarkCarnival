@@ -63,8 +63,10 @@ def visible_len(text: str) -> int:
     return len(_ANSI.sub('', text))
 
 
-def _print(text: str = ''):
-    print(safe(text), flush=True)
+def print_line(text: str = ''):
+    """Status and diagnostic output must not interrupt tracking."""
+    if sys.stdout is not None:
+        print(safe(text), flush=True)
 
 
 def clear_screen():
@@ -83,23 +85,23 @@ def print_banner(version: str, lines: list[str], options: list[tuple[str, str]])
     options — [('1', 'Живой режим …'), …, ('0', 'Выход')]."""
     clear_screen()
     w = BOX_W
-    _print(f'  {PURPLE}╔{"═" * w}╗{RESET}')
+    print_line(f'  {PURPLE}╔{"═" * w}╗{RESET}')
     title = f'  {GOLD}♦  D A R K   C A R N I V A L  ♦{RESET}'
-    _print(_box_line(title, w))
+    print_line(_box_line(title, w))
     sub = f'  {WHITE}трекер мини-игры «Игра в ящики»{RESET}  {DIM}v{version}{RESET}'
-    _print(_box_line(sub, w))
-    _print(f'  {PURPLE}╚{"═" * w}╝{RESET}')
-    _print()
+    print_line(_box_line(sub, w))
+    print_line(f'  {PURPLE}╚{"═" * w}╝{RESET}')
+    print_line()
     for ln in lines or []:
-        _print(f'  {PURPLE_DIM}●{RESET} {ln}')
+        print_line(f'  {PURPLE_DIM}●{RESET} {ln}')
     if lines:
-        _print()
+        print_line()
     for key, text in options or []:
         k = str(key)
         col = DIM if k == '0' else ''
-        _print(f'   {GOLD}[{k}]{RESET}  {col}{text}{RESET}')
-    _print()
-    _print(f'  {PURPLE_DIM}{"─" * (w + 2)}{RESET}')
+        print_line(f'   {GOLD}[{k}]{RESET}  {col}{text}{RESET}')
+    print_line()
+    print_line(f'  {PURPLE_DIM}{"─" * (w + 2)}{RESET}')
 
 
 def _log_style(text: str):

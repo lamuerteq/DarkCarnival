@@ -16,7 +16,7 @@ s = 0.10 … 0.42 смотрим, был ли за волну кадр, в ко�
 """
 from __future__ import annotations
 
-import itertools
+from functools import lru_cache
 
 import numpy as np
 
@@ -53,32 +53,34 @@ def _neighbours(i, j):
 def best_matching(W: np.ndarray, allowed: np.ndarray):
     """Точное паросочетание максимального веса по разрешённым рёбрам (граф маленький)."""
     edges = [(i, j) for i in range(N_SLOTS) for j in range(i + 1, N_SLOTS) if allowed[i, j]]
-    adj = {k: [] for k in range(N_SLOTS)}
+    adj = [0] * N_SLOTS
     for i, j in edges:
-        adj[i].append(j)
-        adj[j].append(i)
-    nodes = sorted({k for e in edges for k in e})
-    memo = {}
+        adj[i] |= 1 << j
+        adj[j] |= 1 << i
+    nodes = sum(1<<i for i,v in enumerate(adj) if v)
 
+    @lru_cache(maxsize=None)
     def solve(rem):
         if not rem:
             return 0.0, ()
-        key = rem
-        if key in memo:
-            return memo[key]
-        u = min(rem)
-        rest = rem - {u}
-        best = solve(rest)                          # u без пары
-        for v in adj[u]:
-            if v in rest:
-                sc, pr = solve(rest - {v})
-                sc += W[u, v]
-                if sc > best[0] + 1e-12:
-                    best = (sc, pr + ((u, v),))
-        memo[key] = best
+        first = rem & -rem
+        u = first.bit_length()-1
+        rest = rem ^ first
+        best = solve(rest)
+        neighbors = rest & adj[u]
+        while neighbors:
+            bit = neighbors & -neighbors
+            neighbors ^= bit
+            v = bit.bit_length()-1
+            sc, pr = solve(rest ^ bit)
+            sc += W[u,v]
+            if sc > best[0] + 1e-12:
+                best = (sc, pr+((u,v),))
         return best
 
-    return sorted(solve(frozenset(nodes))[1])
+    result = sorted(solve(nodes)[1])
+    solve.cache_clear()
+    return result
 
 
 class BurstDecoder:
@@ -132,6 +134,10 @@ class BurstDecoder:
         self.last_burst_end = None
         self.excluded = np.zeros(N_SLOTS, bool)   # открытые ящики
         self._cov = None
+        self._side_max = self._side_min = None
+        self._covered = np.zeros(N_SLOTS, bool)
+        self._clear_since = None
+        self.motion = {}
         self._t0 = None
         self._end_since = None
         self._vacated = None
@@ -154,8 +160,22 @@ class BurstDecoder:
         self.empty_now = empty
         ne = int(empty.sum())
         if not self.in_burst:
+            if ne < START_EMPTY:
+                # Persistently missing lids are poor indicators of wave boundaries.
+                if self._clear_since is None:
+                    self._clear_since = t
+                    self._covered = empty.copy()
+                else:
+                    self._covered &= empty
             if ne >= START_EMPTY:
+                if self._clear_since is None or t - self._clear_since < 0.08:
+                    self._covered[:] = False
+                self._clear_since = None
+                self._side_max = self._side_min = None
                 self.in_burst = True
+                self.motion = {}
+                self._crossed = False
+                self._peak = self._progress = 0.0
                 self._t0 = t
                 self._end_since = None
                 self._cov = np.zeros(len(self.pairs) * len(S_FINE))
@@ -168,7 +188,7 @@ class BurstDecoder:
         self._vacated |= empty
         np.minimum(self._minocc, occ, out=self._minocc)
         self._accumulate(evid)
-        if ne <= END_EMPTY:
+        if ne <= END_EMPTY or (ne <= 4 and (empty & ~self._covered).sum() <= 1):
             if self._end_since is None:
                 self._end_since = t
             if t - self._end_since >= END_HOLD_S:
@@ -190,7 +210,109 @@ class BurstDecoder:
         else:
             m1 = evid.box_mean(self._q1, self._h1)
             m2 = evid.box_mean(self._q2, self._h2)
-        np.maximum(self._cov, np.minimum(m1, m2), out=self._cov)
+        # An occluder can suppress just one half of a trajectory. Track
+        # changes along each half independently, ignoring stationary pixels.
+        if self._covered.any() or getattr(self,'recover_weak',False):
+            halves = np.stack((m1, m2)).reshape(2, len(self.pairs), -1)[:, :, 5:20]
+            if self._side_max is None:
+                self._side_max = halves.copy()
+                self._side_min = halves.copy()
+            else:
+                np.minimum(self._side_min, halves, out=self._side_min)
+                np.maximum(self._side_max, halves, out=self._side_max)
+        symmetric = np.minimum(m1, m2)
+        np.maximum(self._cov, symmetric, out=self._cov)
+        if self.classes is not None:
+            self._track_motion(symmetric)
+
+    def _occluded_edges(self, used, limit):
+        """Only supplement an otherwise well-observed wave with unmatched neighbours."""
+        if self._side_max is None or limit <= 0 or len(used) < 16:
+            return []
+        changes = (self._side_max - self._side_min).mean(axis=2)
+        candidates = []
+        for n, (i, j) in enumerate(self.pairs):
+            if (i in used or j in used or self.excluded[i] or self.excluded[j]
+                    or not (self._vacated[i] and self._vacated[j])):
+                continue
+            if self._covered[i] != self._covered[j]:
+                score = float(changes[int(self._covered[i]), n])
+                eligible = score >= .16
+            elif getattr(self,'recover_weak',False) and not self._covered[i]:
+                # Both ends must independently move, and the paired trajectory
+                # itself must have partial coverage. Never guess a whole lost wave.
+                score = float(changes[:,n].min())
+                coverage = self._cov.reshape(-1,len(S_FINE))[n,5:20].mean()
+                eligible = score >= .23 and coverage >= .22
+            else:
+                eligible = False
+            if eligible:
+                candidates.append((score, n))
+        result = []
+        taken = set()
+        for score, n in sorted(candidates, reverse=True):
+            pair = set(self.pairs[n])
+            if pair & taken or any(pair.intersection(self.pairs[m]) and other >= score - 0.08
+                                   for other, m in candidates if n != m):
+                continue
+            result.append(n)
+            taken.update(pair)
+            if len(result) == limit:
+                break
+        return result
+
+    def _track_motion(self, symmetric):
+        """Estimate the current fraction along a swap without changing confirmed loot.
+
+        The two lids look identical. The distance from the nearest end increases
+        until they cross, then decreases. Use the whole wave to disambiguate
+        that direction, even when a hero briefly covers one of the pair.
+        """
+        profiles = symmetric.reshape(-1, len(S_FINE))
+        history = self._cov.reshape(profiles.shape)
+        strength = history[:, 5:21].mean(axis=1)
+        edges = []
+        used = set()
+        for n in np.argsort(-strength):
+            if strength[n] < 0.19:
+                break
+            i, j = self.pairs[n]
+            if (i in used or j in used or self.excluded[i] or self.excluded[j]
+                    or not ((self._vacated[i] and self._vacated[j])
+                            or (strength[n] >= W_STRONG and (self._vacated[i] or self._vacated[j])))):
+                continue
+            edges.append(int(n))
+            used.update((i, j))
+        if len(edges) < 2:
+            return
+        # The median suppresses unrelated static lids and partial occlusions.
+        visible = profiles[edges]
+        visible = visible[visible.max(axis=1) >= 0.35]
+        if len(visible) < 2:
+            return
+        peaks = S_FINE[visible.argmax(axis=1)]
+        distance = float(np.median(peaks))
+        self._peak = max(self._peak, distance)
+        if self._peak >= 0.40 and distance < self._peak - 0.05:
+            self._crossed = True
+        fraction = 1.0 - distance if self._crossed else self._peak
+        if self._end_since is not None or not self.empty_now.any():
+            fraction = 1.0
+        # Slow waves can briefly lose one of the two lids at the crossing.
+        # Limit jumps according to the measured time between frames.
+        if self._progress and fraction < 1:
+            max_step = max(0.04, (self._dt or 1/60) * 4.5)
+            fraction = min(fraction, self._progress + max_step)
+        self._progress = fraction = max(fraction, self._progress)
+        if self._progress >= 0.18:
+            edges.extend(self._occluded_edges(used, 10 - len(edges)))
+        motion = {}
+        for n in edges:
+            i, j = self.pairs[n]
+            a, b = self.grid.slots[i], self.grid.slots[j]
+            offset = fraction * (b - a)
+            motion[i], motion[j] = tuple(a + offset), tuple(b - offset)
+        self.motion = motion
 
     def _finish(self, t):
         self.in_burst = False
@@ -216,6 +338,7 @@ class BurstDecoder:
         if len(pairs) < MIN_PAIRS:
             return 'void'          # ящики пропадали, но обменов нет (герои, открытие)
         matched = {k for p in pairs for k in p}
+        recovered = [self.pairs[n] for n in self._occluded_edges(matched, 10 - len(pairs))]
         lonely = [k for k in range(N_SLOTS) if vac[k] and k not in matched]
         # классы лута по слотам до обменов: по ним видно, может ли пропущенный
         # обмен вообще изменить метку (обмен однотипных ящиков метки не меняет)
@@ -231,8 +354,16 @@ class BurstDecoder:
             pairs = sorted(pairs + [completed_pair])
             matched.update(completed_pair)
             lonely = []
+        # Measure the normal two-sided fit separately. A fallback edge may
+        # have zero symmetric overlap, so it cannot be scored as a normal pair.
+        recovered = [pair for pair in recovered if not matched.intersection(pair)]
         pair_conf = self._pair_conf(W, pairs)
         margin = self._margin(W, pairs)
+        for pair in recovered:
+            pairs.append(pair)
+            pair_conf.append(0.55)
+            matched.update(pair)
+            lonely = [i for i in lonely if i not in pair]
         q = (1.0 - min(1.0, len(lonely) / 4.0)) * min(1.0, margin / 0.25)
         if margin <= WAVE_MIN_MARGIN or q < WAVE_MIN_QUALITY:
             # Недостоверная волна: обмены не применяем, а уверенность всех
@@ -315,6 +446,7 @@ class BurstDecoder:
             't0': self._t0, 't1': t,
             'pairs': [(int(i), int(j)) for i, j in pairs],
             'weights': weights,
+            'recovered': recovered,
             'vacated': [int(k) for k in np.flatnonzero(vac)],
             'lonely': lonely,
             'uncertain': uncertain,

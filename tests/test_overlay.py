@@ -1,5 +1,6 @@
 """Тесты ESP-оверлея: чистые помощники, отрисовка на фейковом Canvas и Tk."""
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from darkcarnival import overlay
@@ -115,6 +116,9 @@ class FakeWin:
 
     def deiconify(self):
         self.deiconified += 1
+
+    def update_idletasks(self):
+        pass
 
     def withdraw(self):
         self.withdrawn += 1
@@ -956,7 +960,13 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(ov.cv.clears, 1)
 
         # show() сбрасывает кэш — следующий render перерисовывает
-        self.assertTrue(ov.show())
+        with patch.object(overlay, 'IS_WIN', True), patch.object(ov, '_apply_styles', return_value=True), \
+                patch.object(overlay, '_set_pos', return_value=True) as position:
+            self.assertTrue(ov.show())
+            flags = position.call_args.args[-1]
+            self.assertTrue(flags & overlay.SWP_NOACTIVATE)
+            self.assertTrue(flags & overlay.SWP_SHOWWINDOW)
+            self.assertEqual((ov.win.lifted, ov.win.deiconified), (0, 0))
         self.assertIsNone(ov._render_key)
         self.assertTrue(ov.render(res, state))
         self.assertEqual(ov.cv.clears, 2)
@@ -1165,9 +1175,15 @@ class TkOverlayTests(unittest.TestCase):
             res = make_res(labels=labels, picks=[3], has_answer=True)
             state = make_state({3: (320, 240)}, sides={3: 40})
             self.assertTrue(ov.render(res, state))
-            self.assertGreater(len(ov.cv.find_all()), 3)
+            items = ov.cv.find_all()
+            self.assertGreater(len(items), 3)
             self.assertFalse(ov.render(res, make_state({})))
-            self.assertEqual(ov.cv.find_all(), ())
+            # CanvasPool hides unused primitives and reuses their ids on return.
+            self.assertIsNone(ov.cv.bbox('all'))
+            self.assertFalse(ov.cv.find_withtag('content'))
+            self.assertTrue(ov.render(res, state))
+            self.assertIsNotNone(ov.cv.bbox('all'))
+            self.assertEqual(ov.cv.find_all(), items)
 
             ov.hide()
             self.assertFalse(ov._visible)

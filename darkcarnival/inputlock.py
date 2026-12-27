@@ -26,6 +26,22 @@ import threading
 import time
 
 
+def _deadline(name, value, limit):
+    # Validate before starting the hook. Even an oversized JSON integer must
+    # not overflow float conversion or raise the hard limit.
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        if isinstance(value, int):
+            value = min(value, limit)
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds > 0:
+            return min(seconds, limit)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(name + " must be finite and positive")
+
+
 class MouseLock:
     """Fail-open lock. lock() returns success; no-op/error returns False.
 
@@ -36,13 +52,10 @@ class MouseLock:
 
     def __init__(self, enabled=True, simulate=False, max_lock_s=25.0,
                  watchdog_s=2.0, logger=print, backend=None,
-                 clock=time.monotonic):
-        for name, value in (("max_lock_s", max_lock_s), ("watchdog_s", watchdog_s)):
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(name + " must be finite and positive")
+                 clock=time.monotonic, pause_vk=0x77):
         self._clock = clock
-        self._max = float(max_lock_s)
-        self._watchdog = float(watchdog_s)
+        self._max = _deadline("max_lock_s", max_lock_s, 30.0)
+        self._watchdog = _deadline("watchdog_s", watchdog_s, 2.0)
         self._logger = logger
         self._locked = False
         self._closed = False
@@ -50,6 +63,7 @@ class MouseLock:
         self._backend = None
         self._reason = "disabled"
         self._pending_notice = ""
+        self._pause_name = f'F{pause_vk - 0x70 + 1}'
         if not enabled:
             return
         if backend is None and not simulate and os.name != "nt":
@@ -59,7 +73,7 @@ class MouseLock:
         self._simulate = bool(simulate)
         try:
             self._backend = backend if backend is not None else (
-                _SimulationBackend() if simulate else _WindowsBackend())
+                _SimulationBackend() if simulate else _WindowsBackend(pause_vk))
             self._backend.start(self._tick, self._ended)
         except Exception as exc:
             self._fail(exc)
@@ -92,7 +106,7 @@ class MouseLock:
     def _flush_notice(self):
         notice, self._pending_notice = self._pending_notice, ""
         if notice:
-            names = {"f8": "F8", "watchdog": "нет сигнала от трекера > 2 с",
+            names = {"f8": "F8", "watchdog": f"нет сигнала от трекера ≥ {self._watchdog:g} с",
                      "max_lock": "предельное время блокировки", "closed": "завершение"}
             self._log("Мышь РАЗБЛОКИРОВАНА: " + names.get(notice, notice))
 
@@ -144,7 +158,8 @@ class MouseLock:
 
         def apply():
             if self._locked:
-                return True
+                self._tick()
+                return self._locked
             if self._backend.f8_down():
                 self._release("f8")
                 return False
@@ -153,12 +168,14 @@ class MouseLock:
             self._started_at = self._beat_at = now
             self._reason = "simulated" if self._simulate else "locked"
             self._locked = True
-            return True
+            self._tick()  # F8 or a deadline may have fired during acquire().
+            return self._locked
         was_locked = self._locked
         result = bool(self._invoke(apply))
         if result and not was_locked:
             mode = " (симуляция)" if self._simulate else ""
-            self._log(f"Мышь ЗАБЛОКИРОВАНА{mode}. F8 — освободить; максимум {self._max:.1f} с; "
+            keys = 'F8' if self._pause_name == 'F8' else f'{self._pause_name} / F8'
+            self._log(f"Мышь ЗАБЛОКИРОВАНА{mode}. {keys} — освободить; максимум {self._max:.1f} с; "
                       f"защита при зависании {self._watchdog:.1f} с.")
         return result
 
@@ -334,8 +351,9 @@ class _WindowsBackend(_Pump):
     WM_TIMER = 0x0113
     WM_COMMAND = 0x8001  # WM_APP + 1: thread message, no HWND
 
-    def __init__(self):
+    def __init__(self, pause_vk=0x77):
         super().__init__()
+        self._pause_vk = pause_vk
         from ctypes import wintypes as w
         self._w = w
         self._u = ctypes.WinDLL("user32", use_last_error=True)
@@ -414,10 +432,15 @@ class _WindowsBackend(_Pump):
                 raise ctypes.WinError(ctypes.get_last_error())
             if status == 0:
                 break
-            if msg.message == self.WM_TIMER and msg.wParam == self._timer:
-                self._tick()
-            elif msg.message == self.WM_COMMAND:
+            if msg.message == self.WM_COMMAND:
                 self._drain()
+            elif msg.message == self.WM_TIMER and msg.wParam == self._timer:
+                # ClipCursor(NULL) may have failed during a desktop switch.
+                if self._owns_clip and not self._active:
+                    try:
+                        self.release()
+                    except OSError:
+                        pass  # keep retrying until the desktop is available
             else:
                 self._u.TranslateMessage(ctypes.byref(msg))
                 self._u.DispatchMessageW(ctypes.byref(msg))
@@ -460,7 +483,9 @@ class _WindowsBackend(_Pump):
                 self._owns_clip = False
 
     def f8_down(self):
-        return bool(self._u.GetAsyncKeyState(0x77) & 0x8000)
+        vk = getattr(self, '_pause_vk', 0x77)
+        return bool(self._u.GetAsyncKeyState(0x77) & 0x8000
+                    or (vk != 0x77 and self._u.GetAsyncKeyState(vk) & 0x8000))
 
     def _console(self, event):
         if event in (0, 1, 2, 5, 6):  # Ctrl+C, break, close, logoff, shutdown
@@ -480,10 +505,12 @@ class _WindowsBackend(_Pump):
                 if self._timer:
                     self._u.KillTimer(None, self._timer)
                     self._timer = None
-                if self._hook:
-                    self._u.UnhookWindowsHookEx(self._hook)
-                    self._hook = None
             finally:
-                if self._console_registered:
-                    self._k.SetConsoleCtrlHandler(self._console_callback, False)
-                    self._console_registered = False
+                try:
+                    if self._hook:
+                        self._u.UnhookWindowsHookEx(self._hook)
+                        self._hook = None
+                finally:
+                    if self._console_registered:
+                        self._k.SetConsoleCtrlHandler(self._console_callback, False)
+                        self._console_registered = False

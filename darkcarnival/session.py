@@ -125,13 +125,22 @@ class Result:
     stage: str = 'game'                                                  # idle | armed | game
     conf: list = field(default_factory=lambda: [0.0] * N_SLOTS)          # уверенность labels[k]
     bursts_expected: int = 7
+    incomplete: bool = False
+    checking_gap: bool = False
+    samples: int = 0
+    wave_quality: list = field(default_factory=list)
 
 
-def make_picks(labels, opened=(), n=3, conf=None):
-    """Лучшие ящики: сердце, затем мешки 500; уверенные раньше сомнительных."""
+def make_picks(labels, opened=(), n=3, conf=None, mode=None):
+    """Rank unopened bags by confidence for Studio, preserve legacy console ordering."""
     def ok(k):
         return conf is None or conf[k] >= LOW_CONF
     free = [k for k in range(N_SLOTS) if k not in opened]
+    if mode in ('loot', 'bags'):
+        bags = [k for k in free if labels[k] == BIG and ok(k)]
+        if conf is not None:
+            bags.sort(key=lambda k: -conf[k])
+        return bags[:n]
     order = [k for k in free if labels[k] == HEART and ok(k)]
     order += [k for k in free if labels[k] == BIG and ok(k)]
     order += [k for k in free if labels[k] == HEART and not ok(k)]
@@ -145,6 +154,7 @@ class Session:
         self.simulate = simulate
         self.grid = grid
         self.decoder = BurstDecoder(grid)
+        self.decoder.recover_weak = self.cfg.get('rewind',False)
         self.phase = IDLE
         self.t = 0.0
         self.labels = [UNKNOWN] * N_SLOTS
@@ -199,6 +209,60 @@ class Session:
         self._auto_fail_since = None
         self._auto_reveal_locks = 0
         self._auto_late_lock = False
+        self._drop_fit = None
+        self._position_lost = self._checking_gap = False
+        self._registration = None
+        self._model = None
+        if self.cfg.get('use_model',False):
+            from .learning import load
+            self._model = load()
+
+    def _clear_transient(self):
+        """Discard incomplete measurements, never the loot or confirmed swaps."""
+        self._since.clear()
+        self._history.clear()
+        self._last_t = self._drop_fit = self._prev_gray = self._still_since = None
+        self._timer_digits = 0
+        self._loot_at = -1e9
+        self._empty_ema[:] = 0.
+        if self.opened:
+            self._empty_ema[list(self.opened)] = 1.
+        self._open_armed[:] = False
+        self._open_conf[:] = self._open_close_for[:] = 0.
+
+    def resize(self, base):
+        old = self.grid
+        self.grid = (base if old is self._base_grid else
+                     Grid([(x * base.w / old.w, y * base.h / old.h) for x, y in old.corners],
+                          base.w, base.h))
+        self._base_grid = base
+        self.decoder.set_grid(self.grid)
+        self.decoder.motion = {}
+        self._open_crops = self._hann = self._auto_reveal_cal = None
+        self._registration = None
+        if self._auto_field is not None:
+            self._auto_field = calibration.FieldCalibrator(base.w, base.h, tracker_base_corners=base.corners)
+            self._auto_field.reset(self._auto_drop_t)
+        self._clear_transient()
+        self._say(f'Размер поля {old.w}×{old.h} → {base.w}×{base.h}; сохранено волн: {len(self.decoder.bursts)}')
+
+    def mark_frame_gap(self, missed, elapsed):
+        if elapsed < .25:
+            return
+        self._clear_transient()
+        self._registration = None
+        self._say(f'Перерыв {elapsed:.2f} с, пропуск кадров: {missed}; фаза {self.phase}, '
+                  f'выборок: {self._acc.frames if self._acc else 0}, волн: {len(self.decoder.bursts)}')
+        if (self.phase not in (DROP, SHUFFLE) or self._answer_frozen()
+                or self._selection_started or self._position_lost):
+            return
+        if elapsed < .5 and not self.decoder.in_burst:
+            self._checking_gap = True
+            self._say('Проверяю число волн после короткого перерыва')
+        else:
+            self._checking_gap = False
+            self._position_lost = True
+            self._say('Позиция потеряна — подсказки скрыты до следующей игры')
 
     def _lock(self):
         if self._lock_started is not None:
@@ -254,9 +318,10 @@ class Session:
             self.paused = True
             self._paused_at = self.t
             self._say(f'ПАУЗА: {reason}; лёгкое наблюдение за открытиями продолжается')
-        if self.decoder.bursts:
+        if len(self.decoder.bursts) >= self.bursts_expected() or self._selection_started:
+            self._checking_gap = False
             self.has_answer = True
-            if self.phase == SHUFFLE and not self.decoder.in_burst:
+            if self.phase == SHUFFLE:
                 self._set_phase(SETTLED, reason)
 
     def _resume(self):
@@ -275,9 +340,17 @@ class Session:
         if self.mouse_locked or not self.paused:
             self.pause('F8')
         else:
+            if self._paused_at is not None:
+                self.mark_frame_gap(0, self.t - self._paused_at)
             self._resume()
             self._history.clear()
             self._say('продолжаю (мышь остаётся свободной)')
+
+    def resume_after_focus(self, t):
+        self.t = t
+        self._resume()
+        self._clear_transient()
+        self._say('Фокус вернулся — продолжаю с нового кадра, мышь свободна')
 
     def _finish(self, why):
         if not self.finished:
@@ -340,6 +413,16 @@ class Session:
             if self.t - self._watch_at < 0.2:
                 return self.result()
             self._watch_at = self.t
+        if (self.cfg.get('stabilize_camera', False) and not self.paused
+                and self.phase == SHUFFLE and self._auto_mode != 'drop'):
+            from .registration import Registration
+            if self._registration is None:
+                self._registration = Registration()
+            shifted = self._registration.update(frame, self.grid, self.t)
+            if shifted is not None:
+                self.grid = shifted
+                self.decoder.set_grid(shifted)
+                self._open_crops = None
         evid = Evidence(frame, self.grid)
         occ = evid.occupancy()
         self.crates = int((occ >= EMPTY_OCC).sum())
@@ -414,6 +497,8 @@ class Session:
                 if settled >= DROP_SETTLE_S:
                     self.decoder.reset(self.reveal)
                     self._set_phase(SHUFFLE, 'все 24 ящика на местах')
+                elif self._auto_on and self.crates < N_SLOTS - 2 and self._recover_drop(evid, t):
+                    return self.result()
                 elif lost >= DROP_ABORT_S:
                     self._set_phase(IDLE, 'ящики пропали')
                     self._cancel_lock('падение ящиков отменено')
@@ -431,6 +516,36 @@ class Session:
     # Авто-калибровка поля по фазам: обычная сетка конфига всегда пробует
     # первой; авто включается только когда она не видит лут/ящики.
     # ------------------------------------------------------------------
+    def _recover_drop(self, evid, t):
+        """Search a small zoom range using the existing lid integral image."""
+        if not isinstance(evid, _REAL_EVIDENCE):
+            return False
+        g = self.grid
+        center = np.array([g.w, g.h]) * 0.5
+        scales = np.linspace(0.90, 1.10, 41)
+        slots = center + (g.slots - center) * scales[:, None, None]
+        half = 0.34 * g.side * g.k * scales[:, None]
+        scores = evid.box_mean(g.to_small(slots.reshape(-1, 2)), half.ravel()).reshape(-1, N_SLOTS)
+        best = int(scores.mean(axis=1).argmax())
+        count = int((scores[best] >= EMPTY_OCC).sum())
+        if count < max(22, self.crates + 3):
+            self._drop_fit = None
+            return False
+        scale = float(scales[best])
+        if self._drop_fit is None or abs(scale - self._drop_fit[0]) > 0.01:
+            self._drop_fit = (scale, t)
+            return False
+        if t - self._drop_fit[1] < 0.18:
+            return False
+        corners = center + (np.asarray(g.corners) - center) * scale
+        self.grid = Grid(corners, g.w, g.h)
+        self._auto_reset_grid_tracking()
+        self.decoder.set_grid(self.grid)
+        self.decoder.reset(self.reveal)
+        self._set_phase(SHUFFLE, f'масштаб поля {scale:.1%}, крышек {count}/24')
+        self._drop_fit = None
+        return True
+
     def _auto_probe_enabled(self, ok, t):
         """Можно ли пробовать калибровку показа лута (обычная сетка провалилась)."""
         if self._auto_not_probing(ok):
@@ -461,6 +576,20 @@ class Session:
 
     def _auto_reset_grid_tracking(self):
         self._open_crops = None
+
+    def _final_loot(self, acc):
+        if self.cfg.get('studio'):
+            # Recheck all slots on the latest median before committing the map.
+            for k in range(N_SLOTS):
+                if acc._slot_n[k] < acc.frames or acc._slot_gen[k] != acc._gen:
+                    acc._update_slot(k)
+            labels, confidence, slots = acc.classify()
+        else:
+            labels, confidence, slots = acc.classify(full=True)
+        if self._model is not None:
+            from .learning import augment
+            labels, slots = augment(self._model, acc, labels, slots)
+        return labels, confidence, slots
 
     def _enter_auto_reveal(self, g, info, t):
         self._auto_reveal_locks += 1
@@ -512,7 +641,7 @@ class Session:
         drop_loot = self._timer('auto_drop_loot', loot < AUTO_DROP_LOOT_LOW) >= AUTO_DROP_LOW_S
         if drop_lids or drop_loot:
             if acc is not None and acc.frames >= AUTO_REVEAL_MIN_SAMPLES:
-                labels, conf, slot_conf = acc.classify(full=True)
+                labels, conf, slot_conf = self._final_loot(acc)
                 self._new_game(labels, conf, slot_conf)
                 self._auto_mode = 'drop'
                 self._auto_drop_t = t
@@ -693,11 +822,11 @@ class Session:
                 self.preview = self._acc.classify()[0]
         if self.crates >= CRATES_DROP:
             if self._acc.frames >= LootAccumulator.MIN_SAMPLES:
-                labels, conf, slot_conf = self._acc.classify(full=True)
+                labels, conf, slot_conf = self._final_loot(self._acc)
                 self._new_game(labels, conf, slot_conf)
                 self._set_phase(DROP, 'ящики падают')
             else:
-                self._set_phase(IDLE, 'слишком короткий показ лута')
+                self._set_phase(IDLE, f'слишком короткий показ лута: {self._acc.frames}/{LootAccumulator.MIN_SAMPLES} выборок')
                 self._cancel_lock('слишком короткий показ лута')
             return
         if self._timer('lost', self.loot_seen < REVEAL_KEEP_MIN) >= REVEAL_LOST_S:
@@ -705,6 +834,8 @@ class Session:
             self._cancel_lock('показ лута отменён')
 
     def _new_game(self, labels, conf, slot_conf=None):
+        self._position_lost = self._checking_gap = False
+        self._drop_fit = None
         self.reveal = list(labels)
         self.labels = list(labels)
         self.reveal_conf = conf
@@ -718,7 +849,7 @@ class Session:
         self._open_close_for[:] = 0.0
         nb = sum(1 for v in labels if v == BIG)
         nh = sum(1 for v in labels if v == HEART)
-        self._say(f'новая игра: мешков 500 = {nb}, сердец = {nh}, '
+        self._say(f'новая игра: мешков 500 = {nb}, сердец = {nh}, выборок: {self._acc.frames if self._acc else 0}, '
                   f'слоты 500: {[k for k in range(N_SLOTS) if labels[k] == BIG]}, '
                   f'сердце: {[k for k in range(N_SLOTS) if labels[k] == HEART]}')
 
@@ -909,14 +1040,21 @@ class Session:
     def result(self) -> Result:
         dec = self.decoder
         show = self.phase in (SETTLED, OPENING) or (self.phase == IDLE and self.has_answer)
+        incomplete = (self._position_lost or self._checking_gap or
+                      (self._selection_started and len(dec.bursts) < self.bursts_expected()))
         return Result(
+            incomplete=incomplete,
+            checking_gap=self._checking_gap,
+            samples=self._acc.frames if self._acc else 0,
+            wave_quality=['ok' if b.get('quality', 0) >= .45 else 'degraded' for b in dec.bursts],
             t=self.t,
             phase=self.phase,
             labels=list(self.labels),
             reveal=list(self.reveal),
             preview=list(self.preview) if self.phase == REVEAL else [UNKNOWN] * N_SLOTS,
             opened=sorted(self.opened),
-            picks=make_picks(self.labels, self.opened, conf=self.slot_conf()) if show else [],
+            picks=make_picks(self.labels, self.opened, conf=self.slot_conf(),
+                             mode=self.cfg.get('marker_mode')) if show and not incomplete else [],
             bursts=len(dec.bursts),
             in_burst=bool(dec.in_burst),
             quality=dec.quality(),

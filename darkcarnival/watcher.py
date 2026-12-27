@@ -81,12 +81,17 @@ class Watcher:
         return game_fps
 
     # ------------------------------------------------------------------
-    def update(self, frame, t):
+    def mark_frame_gap(self, missed, elapsed):
+        self._end_since = None
+        if self.stage == GAME:
+            self.session.mark_frame_gap(missed, elapsed)
+
+    def update(self, frame, t, tracker_state=None):
         self.t = float(t)
         if self.finished:
             return self._result()
         if self.stage == GAME:
-            return self._update_game(frame)
+            return self._update_game(frame, tracker_state)
         if self.session.finished and self._after_session():
             # Сессия завершилась вне GAME — уже перешли в новое ожидание.
             return self._result()
@@ -107,7 +112,7 @@ class Watcher:
         self.session.t = self.t
         self.session.start_game(why)
 
-    def _update_game(self, frame):
+    def _update_game(self, frame, tracker_state=None):
         sess = self.session
         sess.t = self.t
         # «Спасайтесь!» проверяем на КАЖДОМ кадре (маленькая ROI, дёшево) и ДО
@@ -137,7 +142,10 @@ class Watcher:
                     sess.note_timer(st)
         res = None
         if not sess.finished and not end_pending:
-            res = sess.update(frame, self.t)
+            if tracker_state is None:
+                res = sess.update(frame, self.t)
+            else:
+                res = sess.update(frame, self.t, tracker_state=tracker_state)
         stale = res is None
         if (not sess.finished and not end_pending
                 and self.t - self._panel_at >= GAME_PANEL_EVERY_S):

@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 
 import numpy as np
 
@@ -29,6 +30,33 @@ def _unraisable(u):
 
 
 sys.unraisablehook = _unraisable
+
+
+def enable_dpi_awareness():
+    """Установить Per Monitor v2 до загрузки захватчиков и создания окон."""
+    if os.name != 'nt':
+        return
+    import ctypes
+    try:
+        set_context = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        set_context.argtypes = [ctypes.c_void_p]
+        set_context.restype = ctypes.c_int
+        if set_context(-4):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+enable_dpi_awareness()
 
 try:
     import bettercam  # type: ignore
@@ -87,6 +115,9 @@ def _user32():
         u.IsWindowVisible.restype = wintypes.BOOL
         u.IsIconic.argtypes = [wintypes.HWND]
         u.IsIconic.restype = wintypes.BOOL
+        if hasattr(u, 'GetDpiForWindow'):
+            u.GetDpiForWindow.argtypes = [wintypes.HWND]
+            u.GetDpiForWindow.restype = wintypes.UINT
         _USER32 = u
     return _USER32
 
@@ -95,9 +126,34 @@ def _as_hwnd(hwnd):
     """Приводит дескриптор к положительному int; None/мусор -> None."""
     try:
         h = int(hwnd)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return h if h > 0 else None
+
+
+def window_dpi(hwnd) -> int:
+    """DPI окна или 96 на старых системах и для недоступного окна."""
+    h = _as_hwnd(hwnd)
+    if os.name == 'nt' and h:
+        try:
+            dpi = int(_user32().GetDpiForWindow(h))
+            if dpi > 0:
+                return dpi
+        except Exception:
+            pass
+    return 96
+
+
+def window_minimized(hwnd) -> bool:
+    """True, если существующее окно свёрнуто (IsIconic)."""
+    h = _as_hwnd(hwnd)
+    if os.name != 'nt' or not h:
+        return False
+    try:
+        u = _user32()
+        return bool(u.IsWindow(h) and u.IsIconic(h))
+    except Exception:
+        return False
 
 
 def _window_state_ok(u, h) -> bool:
@@ -302,6 +358,9 @@ class ScreenCapture:
         self._ts = 0.0
         self._seq = 0
         self._lock = threading.Lock()
+        self._frames = deque(maxlen=1)
+        self._suspended = False
+        self._resume_at = 0.0
         self._start_lock = threading.Lock()
         self._stop = threading.Event()
         self._generation = 0
@@ -309,6 +368,46 @@ class ScreenCapture:
         self._thread = None
         self.error = None
         self.backend = None
+
+    @property
+    def buffer_size(self):
+        with self._lock:
+            return self._frames.maxlen
+
+    @buffer_size.setter
+    def buffer_size(self, size):
+        try:
+            size = max(1, min(int(size), 16))
+        except (TypeError, ValueError, OverflowError):
+            size = 1
+        with self._lock:
+            if size != self._frames.maxlen:
+                self._frames = deque(self._frames, maxlen=size)
+
+    @property
+    def suspended(self):
+        with self._lock:
+            return self._suspended
+
+    @suspended.setter
+    def suspended(self, value):
+        value = bool(value)
+        with self._lock:
+            if value == self._suspended:
+                return
+            self._suspended = value
+            if value:
+                self._frames.clear()
+                self._frame = None
+                self._ts = 0.0
+            else:
+                # Отбросить grab, который начался до паузы и ещё не завершился.
+                self._resume_at = time.perf_counter()
+
+    def frames_after(self, seq):
+        """Снимок доступных (кадр, номер, время) с номером > seq, от старых к новым."""
+        with self._lock:
+            return [item for item in self._frames if item[1] > seq]
 
     def _loop_context(self):
         """(generation, stop) для этого потока или текущего поколения."""
@@ -325,12 +424,22 @@ class ScreenCapture:
         return generation == self._generation and stop is self._stop
 
     def _commit_frame(self, generation, stop, img, ts):
+        # Даже C-contiguous массив может быть рабочим буфером следующего grab.
+        # За один проход отделяем его от захватчика и упаковываем BGR от mss.
+        frame = np.array(img, copy=True, order='C')
         with self._lock:
             if not self._is_current(generation, stop):
                 return False
-            self._frame = np.ascontiguousarray(img)
+            if self._suspended or ts < self._resume_at:
+                return True
+            self._frame = frame
             self._ts = ts
             self._seq += 1
+            self._frames.append((frame, self._seq, ts))
+            # Keep rewind under 128 MiB at 2K/4K; live buffers are never unbounded.
+            budget = max(1, (128 * 1024**2) // max(1, frame.nbytes))
+            while len(self._frames) > budget:
+                self._frames.popleft()
             return True
 
     def _set_error(self, generation, stop, msg):
@@ -359,6 +468,10 @@ class ScreenCapture:
         last_new = time.perf_counter()
         try:
             while not stop.is_set():
+                if self.suspended:
+                    stop.wait(.05)
+                    last_new = time.perf_counter()
+                    continue
                 t0 = time.perf_counter()
                 grab_t0 = time.perf_counter()   # время НАЧАЛА захвата (не завершения)
                 try:
@@ -374,6 +487,8 @@ class ScreenCapture:
                     last_new = time.perf_counter()
                     if not self._commit_frame(generation, stop, img, grab_t0):
                         break
+                elif self.suspended or grab_t0 < self._resume_at:
+                    last_new = time.perf_counter()
                 elif _HAS_MSS and time.perf_counter() - last_new > NO_FRAME_SWITCH_S:
                     # Дота всегда анимирована: долгое молчание = Desktop Duplication
                     # потерял доступ (alt-tab и т.п.). mss работает без COM.
@@ -404,6 +519,9 @@ class ScreenCapture:
         with mss.mss() as sct:
             mon = {'left': left, 'top': top, 'width': w, 'height': h}
             while not stop.is_set():
+                if self.suspended:
+                    stop.wait(.05)
+                    continue
                 t0 = time.perf_counter()
                 grab_t0 = time.perf_counter()   # время НАЧАЛА захвата (не завершения)
                 try:
@@ -473,6 +591,7 @@ class ScreenCapture:
                 self._generation += 1
                 generation = self._generation
                 self._stop = stop_event
+                self._frames.clear()
                 self._frame = None
                 self._seq = 0
                 self._ts = 0.0
@@ -480,8 +599,12 @@ class ScreenCapture:
                 self.backend = None
             runner = self._make_runner(self, generation, stop_event, target)
             new_thread = threading.Thread(target=runner, daemon=True)
+            try:
+                new_thread.start()
+            except RuntimeError:
+                stop_event.set()
+                raise
             self._thread = new_thread
-            new_thread.start()
             return self
 
     def latest_with_seq(self):
@@ -491,9 +614,11 @@ class ScreenCapture:
             return (None, -1, 0.0) if self._frame is None else (self._frame, self._seq, self._ts)
 
     def stop(self):
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=1.5)
+        with self._start_lock:
+            self._stop.set()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
 
 
 def grab_once(region):
@@ -508,7 +633,7 @@ def grab_once(region):
             for _ in range(20):       # первый grab иногда None
                 img = cam.grab(region=(left, top, left + w, top + h))
                 if img is not None:
-                    return np.ascontiguousarray(img)
+                    return np.array(img, copy=True, order='C')
                 time.sleep(0.05)
         except Exception:
             pass

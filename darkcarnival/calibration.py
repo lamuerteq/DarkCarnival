@@ -835,11 +835,13 @@ class FieldCalibrator:
             return None
         return med, dmax
 
+    def due(self, t):
+        return ((self.t_drop is None or t - self.t_drop >= self.min_after_drop - 1e-6)
+                and t - self._last_try >= self.interval - 1e-6)
+
     def observe(self, frame, t, tracker_state=None):
         """Попытка калибровки поля. Возвращает (Grid|None, info|None)."""
-        if self.t_drop is not None and t - self.t_drop < self.min_after_drop - 1e-6:
-            return None, None
-        if t - self._last_try < self.interval - 1e-6:
+        if not self.due(t):
             return None, None
         self._last_try = float(t)
         self.attempts += 1
@@ -868,11 +870,7 @@ class FieldCalibrator:
         # --- трекер (если передан): H -> углы; копим только при count >= порога
         trk_corners = None
         trk_count = 0
-        trk_state = tracker_state if tracker_state is not None else None
-        if trk_state is None:
-            # допускаем и объект CrateTracker (у него есть .state)
-            st = getattr(tracker_state, 'state', None)
-            trk_state = st
+        trk_state = getattr(tracker_state, 'state', tracker_state)
         if trk_state is not None:
             trk_count = int(getattr(trk_state, 'count', 0) or 0)
             H = getattr(trk_state, 'homography', None)
@@ -883,8 +881,8 @@ class FieldCalibrator:
                 if g_t is not None:
                     trk_corners = grid_corners_uv(g_t)
                     self._push_run(self._trk_run, t, trk_corners)
-            if trk_corners is None:
-                self._trk_run.clear()
+        if trk_corners is None:
+            self._trk_run.clear()
         self.last_tracker_count = trk_count
         # --- проверка замка
         lid_ready = self._ready(self._lid_run, t)

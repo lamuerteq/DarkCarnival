@@ -4,6 +4,13 @@ All notable changes to Dark Carnival. Format based on [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [2.0.0]
+
+- Dark Carnival Studio: tracker and settings in one window, with navigation history, editable hotkeys and a system tray icon.
+- Click-through overlay with adjustable styling, a live preview and a phase and wave HUD. The separate grid is off by default.
+- Improved focus handling, frame recovery, camera compensation and calibration. Unconfirmed positions stay hidden.
+- Local round statistics, incident clips, and an opt-in model trained on annotated recordings.
+
 ## [1.3.1] - 2026-12-25
 
 ### Added

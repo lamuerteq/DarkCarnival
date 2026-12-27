@@ -130,7 +130,7 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 42px;colo
       <div class="feature"><div class="ico">🛡</div><h3>No memory reading</h3><p>Screen pixels only. No process memory access, no DLL injection, no auto-clicks, no key sending.</p></div>
       <div class="feature"><div class="ico">📦</div><h3>Single .exe</h3><p>One self-contained file for Windows x64. Python, OpenCV, Tk and capture backends are already inside.</p></div>
       <div class="feature"><div class="ico">🔄</div><h3>Auto-update check</h3><p>Each launch silently checks GitHub Releases and shows a notice with a link when a newer version exists.</p></div>
-      <div class="feature"><div class="ico">🪟</div><h3>Window / ESP modes</h3><p>A compact 4×6 grid window, an in-game ESP overlay, or both — switch with menu 3.</p></div>
+      <div class="feature"><div class="ico">🪟</div><h3>One Studio window</h3><p>Open settings with the gear icon. Customize the overlay, edit hotkeys, or enable the optional 4×6 grid.</p></div>
     </div>
   </section>
 
@@ -141,7 +141,7 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 42px;colo
     <div class="modes">
       <div class="mode">
         <div class="art" aria-hidden="true"><div class="esp-mock"><i class="h"></i><i></i><i class="b"></i><i></i><i></i><i class="b"></i><i></i><i></i></div></div>
-        <h3>ESP overlay</h3><p>Heart and 500 gold markers drawn right on the boxes, numbered top-3 badges, ? for low confidence, opened boxes crossed out. Follows the camera, hides when no boxes are visible.</p>
+        <h3>ESP overlay</h3><p>Heart and 500 gold markers drawn on the boxes, numbered bag priorities, and question marks for low confidence. Opened boxes lose their markers.</p>
       </div>
       <div class="mode">
         <div class="art" aria-hidden="true"><div class="win-mock"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="b"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="h"></i><i></i><i></i><i></i><i class="b"></i><i></i><i></i><i></i></div></div>
@@ -171,9 +171,9 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 42px;colo
     <div class="kicker mono">Quick Start</div>
     <h2>Three steps, no Python needed</h2>
     <ol class="steps">
-      <li><strong>Download the EXE</strong><p>Get <code>DarkCarnival.exe</code> from Releases and run it. No installs, no Python.</p></li>
+      <li><strong>Download Studio</strong><p>Get <code>DarkCarnival-Studio-500.exe</code> from Releases when available, or follow the build instructions in the README.</p></li>
       <li><strong>Set Dota 2 to Borderless Window</strong><p>Windowed or Borderless Window works; exclusive fullscreen is not supported for ESP.</p></li>
-      <li><strong>Press 1 and play</strong><p>Minimize the console. F8 — release mouse / pause. Esc in console or Ctrl+C — exit. After a game it keeps waiting for the next one.</p></li>
+      <li><strong>Start the tracker</strong><p>Click «Запустить трекер» and return to Dota. F8 releases the mouse and toggles pause. Studio waits for the next round automatically.</p></li>
     </ol>
   </section>
 
@@ -181,12 +181,12 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 42px;colo
     <div class="kicker mono">FAQ</div>
     <h2>Common questions</h2>
     <details open><summary>Antivirus or SmartScreen warns about the EXE — is it a virus?</summary><p>No. It is an unsigned PyInstaller one-file build; such tools often trigger heuristic warnings. Download only from the official Releases page and add an exclusion if needed.</p></details>
-    <details><summary>I don't see the overlay or grid window.</summary><p>Make sure Dota 2 is in Borderless Window/Windowed mode and focused. Press 3 in the menu to switch Window → ESP → Both. The grid window is draggable if it covers boxes.</p></details>
+    <details><summary>I don't see the overlay or grid window.</summary><p>Make sure Dota 2 is in Borderless Window/Windowed mode and focused. The optional grid can be enabled in the Visual settings page.</p></details>
     <details><summary>Will it work on a new arena or with a moved camera?</summary><p>The tracker auto-calibrates a new arena when the default 4×6 grid doesn't see loot. Waves overlapped by camera panning and continuous camera movement are a known limitation — slots are honestly marked with ?.</p></details>
     <details><summary>How do updates work?</summary><p>On launch the app silently checks GitHub Releases; if a newer version exists, a yellow notice with a link appears. Download the new EXE and replace the old one — settings live in %APPDATA%\DarkCarnival\config.json.</p></details>
     <details><summary>Is it safe? Does it read memory or inject into Dota?</summary><p>No memory reading, no DLL injection, no auto-clicks or key sending. The only input-related action is an optional lock of your own mouse during reveal/shuffle (F8 releases it, max 30 s, watchdog-protected).</p></details>
     <details><summary>Why do some slots show "?"?</summary><p>Heroes, banners and effects can cover boxes. When confidence is low the slot is marked ? instead of guessing — check it yourself.</p></details>
-    <details><summary>After a game it seems to stop — do I press 1 again?</summary><p>No. Since v1.3.1 it returns to background waiting automatically. Esc inside Dota does not stop it; exit with Esc while the console/grid is focused, Ctrl+C, or closing the grid window.</p></details>
+    <details><summary>Do I need to restart between rounds?</summary><p>No. The tracker waits in the background until the next minigame. To stop it, click «Остановить» in Studio.</p></details>
   </section>
 </main>
 

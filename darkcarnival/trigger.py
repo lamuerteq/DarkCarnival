@@ -312,6 +312,11 @@ class GameTrigger:
 
     def update(self, frame, t):
         ev = None
+        # Do not join TITLE hits across a capture interruption or Alt+Tab.
+        if t - self._last_t >= 0.25:
+            self._title_n = 0
+        if t - self._last_t >= 1.0:
+            self._panel_hits = 0
         self._last_t = t
         panel_checked = False           # self.panel снят с этого же кадра
         if t - self._panel_at >= self.PANEL_EVERY_S - self._EPS:

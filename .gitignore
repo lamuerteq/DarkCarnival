@@ -9,5 +9,7 @@ out/
 build/
 dist/
 *.spec
+!/DarkCarnival-Studio-500.spec
 *.exe
 *.zip
+/demos/

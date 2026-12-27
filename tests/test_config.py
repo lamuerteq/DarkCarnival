@@ -133,7 +133,7 @@ class ConfigTests(unittest.TestCase):
             with open(expected, 'r', encoding='utf-8') as f:
                 raw = f.read()
             self.assertIn('Дота 2', raw)  # ensure_ascii=False
-            self.assertIn('\n  "version": 3', raw)  # indent=2
+            self.assertIn('\n  "version": 5', raw)  # indent=2
             self._read_json(expected)
             loaded = config.load(self.base)
             self.assertEqual(loaded['display_mode'], 'overlay')
@@ -214,7 +214,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg['fps'], 144)
         self.assertEqual(cfg['grid_x'], 42)
         self.assertNotIn('unknown_key', cfg)
-        self.assertEqual(cfg['version'], 3)
+        self.assertEqual(cfg['version'], 5)
+
+    def test_migrate_old_both_once_and_preserve_explicit_choice(self):
+        cfg = config.default_config()
+        config._apply_loaded(cfg, {'version': 3, 'display_mode': 'both', 'opacity': 85})
+        self.assertEqual((cfg['display_mode'], cfg['opacity']), ('overlay', 85))
+        config._apply_loaded(cfg, {'version': 5, 'display_mode': 'both'})
+        self.assertEqual(cfg['display_mode'], 'both')
 
     def test_missing_version_treated_as_old(self):
         self._write_json(self.user_config, {
@@ -329,7 +336,7 @@ class ConfigTests(unittest.TestCase):
             # новый файл создан в DarkCarnival, старый не тронут
             self.assertTrue(os.path.isfile(self.user_config))
             migrated = self._read_json(self.user_config)
-            self.assertEqual(migrated['version'], 3)
+            self.assertEqual(migrated['version'], 5)
             self.assertEqual(migrated['fps'], 144)
             self.assertEqual(migrated['after_game'], 'wait')
             with open(self.old_config, 'rb') as f:
@@ -437,7 +444,7 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn('unknown_key', cfg)
             self.assertTrue(os.path.isfile(self.user_config))
             migrated = self._read_json(self.user_config)
-            self.assertEqual(migrated['version'], 3)
+            self.assertEqual(migrated['version'], 5)
             self.assertEqual(migrated['fps'], 144)
             self.assertEqual(migrated['after_game'], 'wait')
             # старый файл не тронут и не удалён

@@ -95,8 +95,12 @@ def view(res):
     """Что показывать в схеме: (labels, picks, режим)."""
     if res is None:
         return [None] * N_SLOTS, [], 'none'
+    if getattr(res, 'incomplete', False):
+        return [None] * N_SLOTS, [], 'hidden'
     if res.phase == REVEAL:
         return res.preview, [], 'reveal'
+    if res.phase in (DROP, SHUFFLE) and not res.has_answer:
+        return res.labels, [], 'live'
     if res.has_answer:
         return res.labels, list(res.picks), 'answer'
     return [None] * N_SLOTS, [], 'hidden'
@@ -226,11 +230,17 @@ def _status(res, paused=False):
     if res is None:
         return 'жду кадры…', '', MUTED
     paused = paused or bool(getattr(res, 'paused', False))
+    if getattr(res, 'checking_gap', False):
+        return 'Проверяю волны', 'Пропуск кадров', GOLD
+    if getattr(res, 'incomplete', False):
+        return 'Позиция не подтверждена', 'Удалось разобрать не все волны', GOLD
     ph = res.phase
     stage = getattr(res, 'stage', None)
     picks = '   '.join(_pick_names(res)) if res.has_answer else ''
     if getattr(res, 'finished', False):
         return 'конец', ('итог: ' + picks) if picks else 'игра закончилась', MUTED
+    if paused and not res.has_answer:
+        return 'ПАУЗА', 'F8 — продолжить', MUTED
     if ph == REVEAL:
         nb = sum(1 for v in res.preview if v == BIG)
         nh = sum(1 for v in res.preview if v == HEART)
@@ -248,8 +258,6 @@ def _status(res, paused=False):
         return 'мини-игра найдена — жду начала', 'сейчас покажут лут', PURPLE
     if res.has_answer:
         return 'ожидание мини-игры', 'прошлая игра: ' + (picks or 'всё открыто'), MUTED
-    if paused:
-        return 'ПАУЗА', 'F8 — продолжить', MUTED
     return 'ожидание мини-игры', 'открой «Игра в ящики» — схема заполнится сама', MUTED
 
 
@@ -257,7 +265,7 @@ def status_text(res, paused=False, fps=None):
     """Одна строка состояния и её цвет (для окна записи и т.п.)."""
     head, detail, col = _status(res, paused)
     txt = f'{head}:  {detail}' if detail and col in (GREEN,) else (f'{head}  ·  {detail}' if detail else head)
-    if res is not None and (paused or getattr(res, 'paused', False)) and head != 'ПАУЗА':
+    if res is not None and not res.has_answer and (paused or getattr(res, 'paused', False)) and head != 'ПАУЗА':
         txt = 'ПАУЗА · ' + txt
     return txt, col
 
@@ -347,8 +355,8 @@ class GridWindow:
         self.on_close = on_close
         self.on_move = on_move
         self.win = tk.Toplevel(master)
+        self.win.withdraw()
         self.win.title(title)
-        self.win.attributes('-topmost', True)
         self.win.configure(bg=BG)
         self.win.resizable(False, False)
         self.win.protocol('WM_DELETE_WINDOW', self._close)
@@ -437,13 +445,75 @@ class GridWindow:
 
     def show(self):
         try:
-            self.win.deiconify()
-            self.win.attributes('-topmost', True)
-            self.win.lift()
+            if IS_WIN:
+                from .overlay import _apply_ex_style, _hwnd_of, _show_no_activate, WS_EX_NOACTIVATE
+                self.win.update_idletasks()
+                self.hwnd = _hwnd_of(self.win)
+                if not (_apply_ex_style(self.hwnd, WS_EX_NOACTIVATE) & WS_EX_NOACTIVATE
+                        and _show_no_activate(self.hwnd)):
+                    raise RuntimeError('Не удалось показать схему без переключения фокуса')
+            else:
+                self.win.attributes('-topmost', True)
+                self.win.deiconify()
             self._key = None
             self._topmost_at = 0.0
         except tk.TclError:
             pass
+
+    def configure_studio(self, cfg):
+        from . import studio
+        self._studio_cfg = cfg
+        self.win.title('Dark Carnival Studio · Поле')
+        self.win.configure(bg=studio.BG)
+        for canvas in (self.head,self.stat_cv,self.cv):
+            canvas.configure(bg=studio.BG)
+        self.stat.configure(bg=studio.BG,fg=studio.DIM)
+        self.hint.configure(bg=studio.BG,fg=studio.DIM,
+                            text=f'{cfg.get("binds",{}).get("pause","F8")} · пауза    /    перетащите за любую область')
+        self._key = None
+
+    def _render_studio(self, res, paused, extra):
+        from . import studio, visual
+        labels, picks, mode = view(res)
+        marker_mode = getattr(self,'marker_mode','loot')
+        labels = [v if v == HEART and marker_mode != 'bags' or v == BIG and marker_mode != 'heart' else None
+                  for v in labels]
+        opened = tuple(getattr(res,'opened',()))
+        picks = [k for k in picks if labels[k] == BIG and k not in opened]
+        conf = getattr(res,'conf',())
+        states = visual.progress(res) if res is not None else ()
+        title, detail, color = _status(res, paused)
+        key = (tuple(labels), opened, tuple(picks), tuple(round(c,2) for c in conf),
+               title,detail,color,states,extra)
+        if key == self._key:
+            return
+        self._key = key
+        self.head.delete('all')
+        studio.text(self.head,12,14,'DARK CARNIVAL   /   ПОЛЕ',11,studio.ROSE,True)
+        studio.text(self.head,self.W-13,14,'4 × 6',11,studio.DIM,True,'e')
+        self.stat_cv.delete('all')
+        studio.box(self.stat_cv,9,0,self.W-18,54,studio.PANEL,10)
+        studio.text(self.stat_cv,17,17,title,15,studio.TEXT,True)
+        studio.text(self.stat_cv,17,34,detail,10,studio.DIM)
+        visual.draw_progress(self.stat_cv,states,17,47,self.W-36)
+        self.cv.delete('all')
+        for k,lab in enumerate(labels):
+            row,col = divmod(k,6)
+            x,y = self.PAD+col*self.CW,4+row*self.CH
+            color = studio.ROSE if lab==HEART else studio.GOLD if lab==BIG else studio.DIM
+            bg = '#3b2232' if lab==HEART else '#362a26' if lab==BIG else studio.PANEL
+            studio.box(self.cv,x+2,y+2,self.CW-4,self.CH-4,bg,9,outline=studio.EDGE)
+            studio.text(self.cv,x+7,y+9,str(k+1),8,studio.DIM)
+            if k in opened:
+                studio.text(self.cv,x+32,y+26,'×',16,studio.DIM,True,'center')
+            elif lab:
+                symbol = ('?' if mode != 'reveal' and k<len(conf) and conf[k]<.6 else '♥' if lab==HEART else '500')
+                studio.text(self.cv,x+32,y+26,symbol,18,color,True,'center')
+                if mode != 'reveal' and k<len(conf):
+                    studio.text(self.cv,x+32,y+44,f'{conf[k]:.0%}' if conf[k]>=.6 else '?',9,color,True,'center')
+                if k in picks:
+                    studio.text(self.cv,x+54,y+10,str(picks.index(k)+1),12,studio.MINT,True,'e')
+        self.stat.configure(text=extra)
 
     def hide(self):
         try:
@@ -453,6 +523,9 @@ class GridWindow:
 
     def destroy(self):
         try:
+            if self._cfg_job:
+                self.win.after_cancel(self._cfg_job)
+                self._cfg_job = None
             self.win.destroy()
         except Exception:
             pass
@@ -502,16 +575,9 @@ class GridWindow:
         if time.monotonic() - self._topmost_at <= 1.0:
             return
         self._topmost_at = time.monotonic()
-        self.win.attributes('-topmost', True)
         if IS_WIN:
-            from ctypes import wintypes
-            user32 = ctypes.windll.user32
-            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
-                                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                           wintypes.UINT]
-            user32.SetWindowPos.restype = wintypes.BOOL
-            hwnd = user32.GetParent(self.win.winfo_id()) or self.win.winfo_id()
-            user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0013)
+            from .overlay import _set_pos, SWP_KEEP
+            _set_pos(self.hwnd, 0, 0, 0, 0, SWP_KEEP)
 
     # --- рисование ----------------------------------------------------------
     def _badge(self, c, x_right, y, text, fill, fg, lock=False):
@@ -567,11 +633,23 @@ class GridWindow:
                     c.create_oval(x - r, 20 - r, x + r, 20 + r, fill='', outline=_DIM, width=1)
 
     def render(self, res, paused=False, extra=''):
+        if hasattr(self,'_studio_cfg'):
+            self._keep_on_top()
+            self._render_studio(res, paused and not getattr(res,'has_answer',False), extra)
+            return
         self._keep_on_top()
         labels, picks, mode = view(res)
-        paused = bool(paused or (res is not None and getattr(res, 'paused', False)))
+        if getattr(self, 'marker_mode', None) == 'bags':
+            labels = [item if item == BIG else None for item in labels]
+        paused = bool(paused or getattr(res, 'paused', False)) and not getattr(res, 'has_answer', False)
         locked = bool(res is not None and getattr(res, 'mouse_locked', False))
         head, detail, col = _status(res, paused)
+        if getattr(self, 'marker_mode', None) in ('loot', 'bags') and res is not None:
+            count = sum(label == BIG and k not in res.opened for k, label in enumerate(labels))
+            if mode == 'reveal':
+                detail = f'Мешки 500: {count}'
+            elif mode == 'answer' and not picks and not paused:
+                detail = 'Нет уверенных меток 500' if count else 'Нет доступных мешков 500'
         if head == 'ПАУЗА':
             head, detail = 'ожидание мини-игры', 'на паузе — F8, чтобы продолжить'
         opened = tuple(res.opened) if res is not None else ()

@@ -187,25 +187,24 @@ class LiveWindowGateTests(unittest.TestCase):
 
     # ------------------------------------------------------------------
     # Bug 3: foreground check helper called every tick
-    def test_window_focus_checks_dota_or_grid_window(self):
-        grid_win = Mock()
+    def test_only_dota_focus_enables_live_capture(self):
         with patch('darkcarnival.main.capture.window_active', return_value=True) as wa, \
                 patch('darkcarnival.main._grid_focused', return_value=False):
-            self.assertTrue(_window_focus(0x100, grid_win))
+            self.assertTrue(_window_focus(0x100))
             wa.assert_called_once_with(0x100)
         with patch('darkcarnival.main.capture.window_active', return_value=False), \
                 patch('darkcarnival.main._grid_focused', return_value=True) as gf:
-            self.assertTrue(_window_focus(0x100, grid_win))
-            gf.assert_called_once_with(grid_win)
+            self.assertFalse(_window_focus(0x100))
+            gf.assert_not_called()
         with patch('darkcarnival.main.capture.window_active', return_value=False), \
                 patch('darkcarnival.main._grid_focused', return_value=False):
-            self.assertFalse(_window_focus(0x100, grid_win))
+            self.assertFalse(_window_focus(0x100))
         with patch('darkcarnival.main.capture.window_active',
                    side_effect=OSError('boom')), \
                 patch('darkcarnival.main._grid_focused', return_value=True):
-            self.assertTrue(_window_focus(0x100, grid_win))
+            self.assertFalse(_window_focus(0x100))
         with patch('darkcarnival.main.capture.window_active') as wa:
-            self.assertFalse(_window_focus(None, grid_win))
+            self.assertFalse(_window_focus(None))
             wa.assert_not_called()
 
     def test_update_active_on_loss_pauses_unlocks_hides_and_resets_f8(self):
@@ -727,11 +726,11 @@ class DotaStatusTextTests(unittest.TestCase):
 class DisplayModeTests(unittest.TestCase):
     def test_default_and_fallback(self):
         cfg = config.default_config()
-        self.assertEqual(cfg['display_mode'], 'both')
-        self.assertEqual(_display_mode(cfg), 'both')
-        self.assertEqual(_display_mode({}), 'both')
-        self.assertEqual(_display_mode(None), 'both')
-        self.assertEqual(_display_mode({'display_mode': 'bogus'}), 'both')
+        self.assertEqual(cfg['display_mode'], 'overlay')
+        self.assertEqual(_display_mode(cfg), 'overlay')
+        self.assertEqual(_display_mode({}), 'overlay')
+        self.assertEqual(_display_mode(None), 'overlay')
+        self.assertEqual(_display_mode({'display_mode': 'bogus'}), 'overlay')
         for mode in ('window', 'overlay', 'both'):
             self.assertEqual(_display_mode({'display_mode': mode}), mode)
 
@@ -739,7 +738,7 @@ class DisplayModeTests(unittest.TestCase):
         self.assertEqual(_display_mode_label('window'), 'окно поверх игры')
         self.assertEqual(_display_mode_label('overlay'), 'поверх Dota (ESP)')
         self.assertEqual(_display_mode_label('both'), 'оба (окно + ESP)')
-        self.assertEqual(_display_mode_label('bogus'), 'оба (окно + ESP)')
+        self.assertEqual(_display_mode_label('bogus'), 'поверх Dota (ESP)')
 
     def test_cycle_order_window_overlay_both(self):
         cfg = {'display_mode': 'window'}
@@ -749,11 +748,11 @@ class DisplayModeTests(unittest.TestCase):
         self.assertEqual(cfg['display_mode'], 'both')
         self.assertEqual(_cycle_display_mode(cfg), 'window')
         self.assertEqual(cfg['display_mode'], 'window')
-        # отсутствующий/битый режим трактуется как 'both' -> следующий 'window'
+        # отсутствующий/битый режим трактуется как 'overlay' -> следующий 'both'
         cfg = {}
-        self.assertEqual(_cycle_display_mode(cfg), 'window')
+        self.assertEqual(_cycle_display_mode(cfg), 'both')
         cfg = {'display_mode': 'nope'}
-        self.assertEqual(_cycle_display_mode(cfg), 'window')
+        self.assertEqual(_cycle_display_mode(cfg), 'both')
 
     def test_menu_3_cycles_and_saves_display_mode(self):
         cfg = config.default_config()
@@ -1008,10 +1007,7 @@ class LiveOverlayModeTests(unittest.TestCase):
         self._run('overlay')
         runner = _FakeRunner.instances[0]
         self.assertTrue(runner.track_crates)
-        grid = _FakeGridWindow.instances[0]
-        self.assertFalse(grid.shown)
-        self.assertEqual(grid.renders, 0)
-        self.assertTrue(grid.destroyed)
+        self.assertEqual(_FakeGridWindow.instances, [])
         self.assertEqual(len(_FakeOverlay.instances), 1)
         ov = _FakeOverlay.instances[0]
         self.assertEqual(ov.region, (10, 20, 1440, 810))
@@ -1050,20 +1046,26 @@ class LiveOverlayModeTests(unittest.TestCase):
         self.assertTrue(grid.shown)
         self.assertGreaterEqual(grid.renders, 1)
 
-    def test_invalid_display_mode_falls_back_to_both(self):
+    def test_invalid_display_mode_falls_back_to_overlay(self):
         self._run('bogus')
         self.assertTrue(_FakeRunner.instances[0].track_crates)
         self.assertEqual(len(_FakeOverlay.instances), 1)
-        self.assertTrue(_FakeGridWindow.instances[0].shown)
+        self.assertEqual(_FakeGridWindow.instances, [])
 
-    def test_overlay_creation_failure_warns_and_runs_without_overlay(self):
+    def test_overlay_creation_failure_falls_back_to_grid(self):
         text = self._run('overlay', overlay_new=Mock(side_effect=RuntimeError('no tk')))
         self.assertIn('ESP-оверлей недоступен', text)
         self.assertIn('no tk', text)
         grid = _FakeGridWindow.instances[0]
-        self.assertFalse(grid.shown)
-        self.assertEqual(grid.renders, 0)
+        self.assertTrue(grid.shown)
+        self.assertGreater(grid.renders, 0)
         self.assertEqual(_FakeOverlay.instances, [])
+
+    def test_native_show_failure_uses_grid(self):
+        with patch.object(_FakeOverlay, 'show', return_value=False):
+            self._run('overlay')
+        self.assertTrue(_FakeOverlay.instances[0].destroyed)
+        self.assertGreater(_FakeGridWindow.instances[0].renders, 0)
 
     def test_overlay_warns_on_windows_when_not_excluded_from_capture(self):
         def make_overlay(master, title='Dark Carnival — ESP'):

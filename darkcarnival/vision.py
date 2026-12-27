@@ -146,6 +146,31 @@ class Grid:
 
 # ---------------------------------------------------------------- улики крышек
 
+def default_grid(cfg, w, h):
+    """Use a calibrated aspect profile or fit the reference by screen height."""
+    profiles = cfg.get('field_profiles') or {}
+    if not isinstance(profiles,dict):
+        profiles = {}
+    corners = profiles.get(aspect_key(w, h))
+    if isinstance(corners,(list,tuple)) and len(corners)==4:
+        try:
+            tl,tr,bl,br = corners
+            if (all(0<=x<=1 and 0<=y<=1 for x,y in corners)
+                    and min(tr[0]-tl[0],br[0]-bl[0],bl[1]-tl[1],br[1]-tr[1])>=.08):
+                return Grid([(x*w, y*h) for x,y in corners], w, h)
+        except (ValueError, TypeError, cv2.error, ZeroDivisionError):
+            pass
+    if not cfg.get('studio', False) or abs(w/h - REF_W/REF_H) < .02:
+        return Grid.from_config(cfg, w, h)
+    cw, ch = float(cfg.get('client_w') or REF_W), float(cfg.get('client_h') or REF_H)
+    scale = h/ch
+    return Grid([(w/2 + (x-cw/2)*scale, y*scale) for x,y in cfg.get('corners', REF_CORNERS)], w, h)
+
+
+def aspect_key(w, h):
+    return f'{w/h:.2f}'
+
+
 class Evidence:
     """Карта «здесь крышка ящика» одного кадра + быстрые средние по окнам."""
 

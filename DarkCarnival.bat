@@ -9,7 +9,11 @@ if errorlevel 1 echo Установка не завершена. Пробую д
 :select_python
 call "%~dp0_python.bat"
 if errorlevel 1 goto no_python
-%PY% -m darkcarnival.main %*
+if "%~1"=="" (
+    %PY% -m darkcarnival.main gui
+) else (
+    %PY% -m darkcarnival.main %*
+)
 set "DC_EXIT=%ERRORLEVEL%"
 if errorlevel 1 pause
 exit /b %DC_EXIT%

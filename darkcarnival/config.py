@@ -15,7 +15,7 @@ CONFIG_NAME = 'config.json'
 
 def default_config():
     return {
-        'version': 3,
+        'version': 5,
         'window_title': 'Dota 2',
         'fps': 60,
         'capture': 'auto',          # auto (bettercam, при сбое mss) | mss | bettercam
@@ -29,7 +29,9 @@ def default_config():
         'after_game': 'wait',       # wait — ждать следующую игру | exit | menu
         'close_after_unlock_s': 60.0,
         'background': True,         # ждать панель «ИГРА В ЯЩИКИ» и таймер
-        'display_mode': 'both',     # window (схема) | overlay (ESP поверх Dota) | both
+        'marker_mode': 'heart',     # heart | loot | all
+        'display_mode': DEFAULT_DISPLAY_MODE,
+        'opacity': 100,
         'loot_counts': {'big': 12, 'heart': 1},
         'grid_x': None,             # положение окна-схемы (запоминается)
         'grid_y': None,
@@ -43,7 +45,7 @@ DISPLAY_MODE_LABELS = {
     'overlay': 'поверх Dota (ESP)',
     'both': 'оба (окно + ESP)',
 }
-DEFAULT_DISPLAY_MODE = 'both'
+DEFAULT_DISPLAY_MODE = 'overlay'
 
 AFTER_GAME_MODES = ('wait', 'exit', 'menu')
 DEFAULT_AFTER_GAME = 'wait'
@@ -66,7 +68,7 @@ def _after_game_mode(cfg):
 
 
 def _display_mode(cfg):
-    """Режим отображения из конфига; неизвестный/отсутствующий -> 'both'."""
+    """Неизвестный режим не должен открывать дополнительное окно."""
     try:
         mode = cfg.get('display_mode') if cfg is not None else None
     except Exception:
@@ -75,7 +77,7 @@ def _display_mode(cfg):
 
 
 def _display_mode_label(mode):
-    """Человекочитаемая подпись режима отображения (неизвестный -> как 'both')."""
+    """Человекочитаемая подпись режима отображения."""
     if mode not in DISPLAY_MODE_LABELS:
         mode = DEFAULT_DISPLAY_MODE
     return DISPLAY_MODE_LABELS[mode]
@@ -140,7 +142,14 @@ def _apply_loaded(cfg, data):
     # Неизвестный/пустой after_game (в т.ч. null из старого файла) — это wait:
     # живой режим не должен останавливаться после первой же игры.
     cfg['after_game'] = _after_game_mode(cfg)
-    if int(data.get('version', 1) or 1) < 3:
+    try:
+        version = int(data.get('version', 1) or 1)
+    except (TypeError, ValueError, OverflowError):
+        version = 3
+    cfg['display_mode'] = _display_mode(cfg)
+    if version < 5 and cfg['display_mode'] == 'both':
+        cfg['display_mode'] = 'overlay'
+    if version < 3:
         # v1.2: фоновый режим — после игры ждать следующую; блокировка
         # начинается раньше (со смены таймера), поэтому предел 30 с.
         if cfg.get('after_game') == 'exit':
